@@ -583,6 +583,49 @@ describe('github', () => {
       expect(createRelease.mock.calls[0][0]).not.toHaveProperty('previous_tag_name');
     });
 
+    it.each([
+      ['historical-sha', undefined],
+      ['new-target', 'new-target'],
+    ])(
+      'uses target %s for notes but only patches a changed target',
+      async (target, patchTarget) => {
+        const generateReleaseNotes = vi.fn().mockResolvedValue({ data: { body: 'fresh notes' } });
+        const updateRelease = vi.fn().mockResolvedValue({ data: {} });
+        // This adapter test exercises only the two release endpoints below.
+        const client = {
+          rest: { repos: { generateReleaseNotes, updateRelease } },
+        } as unknown as ConstructorParameters<typeof GitHubReleaser>[0];
+        const releaser = new GitHubReleaser(client);
+        await releaser.updateRelease(
+          {
+            owner: 'owner',
+            repo: 'repo',
+            release_id: 42,
+            tag_name: 'latest',
+            target_commitish: target,
+            name: 'New title',
+            body: undefined,
+            draft: true,
+            prerelease: false,
+            generate_release_notes: true,
+            discussion_category_name: undefined,
+            make_latest: undefined,
+          },
+          'historical-sha',
+        );
+        expect(generateReleaseNotes).toHaveBeenCalledWith(
+          expect.objectContaining({ target_commitish: target }),
+        );
+        expect(updateRelease).toHaveBeenCalledWith(
+          expect.objectContaining({
+            target_commitish: patchTarget,
+            name: 'New title',
+            body: 'fresh notes',
+          }),
+        );
+      },
+    );
+
     it('passes discussion_category_name when finalizing a release', async () => {
       const updateRelease = vi.fn(async () => ({
         data: {
@@ -1372,6 +1415,7 @@ describe('github', () => {
             generate_release_notes: true,
             previous_tag_name: 'v0.9.0',
           }),
+          existingRelease.target_commitish,
         );
       },
     );
@@ -1478,6 +1522,7 @@ describe('github', () => {
           draft: false,
           prerelease: true,
         }),
+        existingRelease.target_commitish,
       );
       expect(createRelease).not.toHaveBeenCalled();
     });
@@ -1625,6 +1670,7 @@ describe('github', () => {
           draft: true,
           prerelease: true,
         }),
+        existingDraft.target_commitish,
       );
       expect(createRelease).not.toHaveBeenCalled();
       expect(deleteRelease).not.toHaveBeenCalled();

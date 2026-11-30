@@ -246,6 +246,7 @@ attempted first, then falling back on `body` if the path can not be read from.
 explicitly set and there is already an existing release for the tag, the release
 will retain its original info. Uploading assets to an existing release does not
 require a release metadata update when its requested values are unchanged.
+Other edits also leave `target_commitish` out of the update unless it changes.
 If a requested metadata change is denied, the action fails before uploading.
 
 💡 Draft status is handled separately during finalization. If the action reuses an

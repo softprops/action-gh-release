@@ -148,10 +148,8 @@ export interface Releaser {
   createRelease(params: ReleaseMutationParams): Promise<{ data: Release }>;
 
   updateRelease(
-    params: ReleaseMutationParams & {
-      release_id: number;
-      target_commitish: string;
-    },
+    params: ReleaseMutationParams & { release_id: number },
+    existingTarget: string,
   ): Promise<{ data: Release }>;
 
   finalizeRelease(params: {
@@ -262,12 +260,14 @@ export class GitHubReleaser implements Releaser {
   }
 
   async updateRelease(
-    params: ReleaseMutationParams & {
-      release_id: number;
-      target_commitish: string;
-    },
+    params: ReleaseMutationParams & { release_id: number },
+    existingTarget: string,
   ): Promise<{ data: Release }> {
-    return this.github.rest.repos.updateRelease(await this.prepareReleaseMutation(params));
+    const update = await this.prepareReleaseMutation(params);
+    // Note generation needs the resolved target; resending it in the PATCH
+    // can require workflow permissions even for an unrelated title change.
+    if (update.target_commitish === existingTarget) update.target_commitish = undefined;
+    return this.github.rest.repos.updateRelease(update);
   }
 
   async finalizeRelease(params: {
@@ -710,21 +710,24 @@ export const release = async (
       return { release: existingRelease, created: false };
     }
 
-    const release = await releaser.updateRelease({
-      owner,
-      repo,
-      release_id,
-      tag_name,
-      target_commitish,
-      name,
-      body,
-      draft: existingRelease.draft,
-      prerelease,
-      discussion_category_name,
-      generate_release_notes,
-      make_latest,
-      previous_tag_name,
-    });
+    const release = await releaser.updateRelease(
+      {
+        owner,
+        repo,
+        release_id,
+        tag_name,
+        target_commitish,
+        name,
+        body,
+        draft: existingRelease.draft,
+        prerelease,
+        discussion_category_name,
+        generate_release_notes,
+        make_latest,
+        previous_tag_name,
+      },
+      existingRelease.target_commitish,
+    );
     return {
       release: release.data,
       created: false,
