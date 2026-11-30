@@ -37,9 +37,29 @@ describe('release creation transport', () => {
         return;
       }
 
-      if (request.method === 'GET' && url.pathname === '/repos/owner/remote/releases') {
+      if (request.method === 'POST' && url.pathname === '/graphql') {
+        const nodes = Array.from(releases.values(), ({ id, tag_name }) => ({
+          databaseId: id,
+          tagName: tag_name,
+        }));
         response.writeHead(200, { 'content-type': 'application/json' });
-        response.end(JSON.stringify([...releases.values()]));
+        response.end(
+          JSON.stringify({
+            data: {
+              repository: {
+                releases: { nodes, pageInfo: { hasNextPage: false, endCursor: null } },
+              },
+            },
+          }),
+        );
+        return;
+      }
+
+      const idMatch = url.pathname.match(/^\/repos\/owner\/remote\/releases\/(\d+)$/);
+      if (request.method === 'GET' && idMatch) {
+        const release = [...releases.values()].find(({ id }) => id === Number(idMatch[1]));
+        response.writeHead(release ? 200 : 404, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(release ?? { message: 'Not Found' }));
         return;
       }
 

@@ -24,8 +24,8 @@ const createReleaser = (overrides: Partial<Releaser> = {}): Releaser => ({
   createRelease: unexpected('createRelease'),
   updateRelease: unexpected('updateRelease'),
   finalizeRelease: unexpected('finalizeRelease'),
-  allReleases: async function* () {
-    throw new Error('Unexpected allReleases call');
+  releaseCandidatePages: async function* () {
+    throw new Error('Unexpected releaseCandidatePages call');
   },
   listReleaseAssets: unexpected('listReleaseAssets'),
   deleteReleaseAsset: unexpected('deleteReleaseAsset'),
@@ -103,7 +103,7 @@ describe('github', () => {
       createRelease: () => Promise.reject('Not implemented'),
       updateRelease: () => Promise.reject('Not implemented'),
       finalizeRelease: () => Promise.reject('Not implemented'),
-      allReleases: async function* () {
+      releaseCandidatePages: async function* () {
         yield { data: [mockRelease] };
       },
       listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -135,7 +135,7 @@ describe('github', () => {
       const pageAfterMatch = vi.fn();
       const releaser = {
         ...mockReleaser,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: [{ ...mockRelease, tag_name: 'other' }] };
           yield { data: [draftRelease] };
           pageAfterMatch();
@@ -158,19 +158,19 @@ describe('github', () => {
       ],
     ])('uses release-list fallback for %s', async (_name, lookupError) => {
       const draftRelease = { ...mockRelease, draft: true };
-      const allReleases = vi.fn(async function* () {
+      const releaseCandidatePages = vi.fn(async function* () {
         yield { data: [draftRelease] };
       });
       const releaser = {
         ...mockReleaser,
         getReleaseByTag: vi.fn().mockRejectedValue(lookupError),
-        allReleases,
+        releaseCandidatePages,
       };
 
       await expect(findTagFromReleases(releaser, owner, repo, draftRelease.tag_name)).resolves.toBe(
         draftRelease,
       );
-      expect(allReleases).toHaveBeenCalledOnce();
+      expect(releaseCandidatePages).toHaveBeenCalledOnce();
     });
 
     it.each([
@@ -183,26 +183,26 @@ describe('github', () => {
         { status: 500, response: { status: 404 } },
       ],
     ])('does not use release-list fallback for %s', async (_name, lookupError) => {
-      const allReleases = vi.fn(async function* () {
+      const releaseCandidatePages = vi.fn(async function* () {
         yield { data: [mockRelease] };
       });
       const releaser = {
         ...mockReleaser,
         getReleaseByTag: vi.fn().mockRejectedValue(lookupError),
-        allReleases,
+        releaseCandidatePages,
       };
 
       await expect(findTagFromReleases(releaser, owner, repo, mockRelease.tag_name)).rejects.toBe(
         lookupError,
       );
-      expect(allReleases).not.toHaveBeenCalled();
+      expect(releaseCandidatePages).not.toHaveBeenCalled();
     });
 
     it('does not exhaust pagination while checking a brand-new tag', async () => {
       let pagesRead = 0;
       const releaser = {
         ...mockReleaser,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           pagesRead += 1;
           yield { data: [] };
           pagesRead += 1;
@@ -234,7 +234,7 @@ describe('github', () => {
       const deleteRelease = vi.fn().mockResolvedValue(undefined);
       const releaser = {
         ...mockReleaser,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: [duplicateDraft, canonicalDraft] };
         },
         deleteRelease,
@@ -252,7 +252,7 @@ describe('github', () => {
       let listingAttempt = 0;
       const releaser = {
         ...mockReleaser,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           listingAttempt += 1;
           yield { data: listingAttempt === 1 ? [] : [draftRelease] };
         },
@@ -294,7 +294,7 @@ describe('github', () => {
       const listingError = new Error('release listing failed');
       const releaser = {
         ...mockReleaser,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw listingError;
         },
       };
@@ -371,6 +371,143 @@ describe('github', () => {
   });
 
   describe('GitHubReleaser', () => {
+    // These endpoint doubles expose only the subset of Octokit used by lookup.
+    const lookupClient = (client: unknown) =>
+      new GitHubReleaser(client as ConstructorParameters<typeof GitHubReleaser>[0]);
+    const target: Release = {
+      id: 17,
+      tag_name: 'target',
+      name: 'target',
+      html_url: 'release-url',
+      upload_url: 'upload-url',
+      target_commitish: 'main',
+      prerelease: false,
+      draft: true,
+      assets: [],
+    };
+    const metadataPage = (
+      nodes: Array<{ databaseId: number | null; tagName: string } | null>,
+      endCursor: string | null = null,
+    ) => ({
+      repository: { releases: { nodes, pageInfo: { hasNextPage: endCursor !== null, endCursor } } },
+    });
+
+    it('bounds missing-tag discovery to two metadata pages without fetching any release assets', async () => {
+      const graphql = vi
+        .fn()
+        .mockResolvedValue(metadataPage([null, { databaseId: 2, tagName: 'other' }], 'next'));
+      const releaser = lookupClient({
+        graphql,
+        rest: { repos: { getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }) } },
+      });
+      await expect(
+        findTagFromReleases(releaser, 'owner', 'repo', 'target'),
+      ).resolves.toBeUndefined();
+      expect(graphql).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      [{ repository: null }, 'Unable to list releases'],
+      [metadataPage([{ databaseId: null, tagName: 'target' }]), 'Missing release ID'],
+      [
+        {
+          repository: { releases: { nodes: [], pageInfo: { hasNextPage: true, endCursor: null } } },
+        },
+        'Missing release pagination cursor',
+      ],
+    ])(
+      'rejects an incomplete metadata response instead of treating it as a missing tag',
+      async (page, message) => {
+        const releaser = lookupClient({
+          graphql: vi.fn().mockResolvedValue(page),
+          rest: { repos: { getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }) } },
+        });
+        await expect(findTagFromReleases(releaser, 'owner', 'repo', 'target')).rejects.toThrow(
+          String(message),
+        );
+      },
+    );
+
+    it('scans tag metadata without loading unrelated assets and hydrates only matching IDs', async () => {
+      const graphql = vi
+        .fn()
+        .mockResolvedValueOnce(metadataPage([{ databaseId: 2, tagName: 'other' }], 'next'))
+        .mockResolvedValueOnce(metadataPage([{ databaseId: target.id, tagName: target.tag_name }]));
+      const getRelease = vi.fn().mockResolvedValue({ data: target });
+      const releaser = lookupClient({
+        graphql,
+        rest: {
+          repos: { getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }), getRelease },
+        },
+      });
+
+      await expect(findTagFromReleases(releaser, 'owner', 'repo', 'target')).resolves.toBe(target);
+      expect(graphql).toHaveBeenNthCalledWith(1, expect.not.stringContaining('releaseAssets'), {
+        owner: 'owner',
+        repo: 'repo',
+        cursor: null,
+      });
+      expect(graphql).toHaveBeenNthCalledWith(2, expect.any(String), {
+        owner: 'owner',
+        repo: 'repo',
+        cursor: 'next',
+      });
+      expect(getRelease).toHaveBeenCalledExactlyOnceWith({
+        owner: 'owner',
+        repo: 'repo',
+        release_id: target.id,
+      });
+    });
+
+    it.each([404, 405, 501])(
+      'retains REST draft discovery for an unsupported endpoint (%i)',
+      async (status) => {
+        const merge = vi.fn();
+        const releaser = lookupClient({
+          graphql: vi.fn().mockRejectedValue({ status }),
+          rest: {
+            repos: {
+              getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
+              listReleases: { endpoint: { merge } },
+            },
+          },
+          paginate: {
+            iterator: async function* () {
+              yield { data: [target] };
+            },
+          },
+        });
+        await expect(findTagFromReleases(releaser, 'owner', 'repo', 'target')).resolves.toBe(
+          target,
+        );
+        expect(merge).toHaveBeenCalledWith({ owner: 'owner', repo: 'repo', per_page: 100 });
+      },
+    );
+
+    it('does not create after a failed metadata lookup', async () => {
+      const failure = new Error('metadata lookup failed');
+      const createRelease = unexpected('createRelease');
+      const releaser = lookupClient({
+        graphql: vi.fn().mockRejectedValue(failure),
+        rest: {
+          repos: { getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }), createRelease },
+        },
+      });
+      await expect(release(config, releaser)).rejects.toBe(failure);
+      expect(createRelease).not.toHaveBeenCalled();
+    });
+
+    it('retains repository-access guidance for a GraphQL repository NOT_FOUND', async () => {
+      const releaser = lookupClient({
+        graphql: vi.fn().mockRejectedValue({
+          errors: [{ type: 'NOT_FOUND', path: ['repository'] }],
+          message: 'Could not resolve to a Repository',
+        }),
+        rest: { repos: { getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }) } },
+      });
+      await expect(release(config, releaser)).rejects.toThrow(/NOT_FOUND.*Contents: write/);
+    });
+
     it('uses GitHub standard asset deletion without adding the release ID', async () => {
       const deleteReleaseAsset = vi.fn().mockResolvedValue(undefined);
       const request = vi.fn();
@@ -583,6 +720,49 @@ describe('github', () => {
       expect(createRelease.mock.calls[0][0]).not.toHaveProperty('previous_tag_name');
     });
 
+    it.each([
+      ['historical-sha', undefined],
+      ['new-target', 'new-target'],
+    ])(
+      'uses target %s for notes but only patches a changed target',
+      async (target, patchTarget) => {
+        const generateReleaseNotes = vi.fn().mockResolvedValue({ data: { body: 'fresh notes' } });
+        const updateRelease = vi.fn().mockResolvedValue({ data: {} });
+        // This adapter test exercises only the two release endpoints below.
+        const client = {
+          rest: { repos: { generateReleaseNotes, updateRelease } },
+        } as unknown as ConstructorParameters<typeof GitHubReleaser>[0];
+        const releaser = new GitHubReleaser(client);
+        await releaser.updateRelease(
+          {
+            owner: 'owner',
+            repo: 'repo',
+            release_id: 42,
+            tag_name: 'latest',
+            target_commitish: target,
+            name: 'New title',
+            body: undefined,
+            draft: true,
+            prerelease: false,
+            generate_release_notes: true,
+            discussion_category_name: undefined,
+            make_latest: undefined,
+          },
+          'historical-sha',
+        );
+        expect(generateReleaseNotes).toHaveBeenCalledWith(
+          expect.objectContaining({ target_commitish: target }),
+        );
+        expect(updateRelease).toHaveBeenCalledWith(
+          expect.objectContaining({
+            target_commitish: patchTarget,
+            name: 'New title',
+            body: 'fresh notes',
+          }),
+        );
+      },
+    );
+
     it('passes discussion_category_name when finalizing a release', async () => {
       const updateRelease = vi.fn(async () => ({
         data: {
@@ -696,7 +876,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: finalizeReleaseSpy,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -737,7 +917,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: finalizeReleaseSpy,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -790,7 +970,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: finalizeReleaseSpy,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -846,7 +1026,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: finalizeReleaseSpy,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -978,7 +1158,7 @@ describe('github', () => {
       const releaser = createReleaser({
         getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
         createRelease,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: [] };
         },
       });
@@ -1025,7 +1205,7 @@ describe('github', () => {
       const createRelease = vi.fn();
       const releaser = createReleaser({
         getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw listingError;
         },
         createRelease,
@@ -1082,7 +1262,7 @@ describe('github', () => {
       const createRelease = vi.fn();
       const releaser = createReleaser({
         getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw testCase.listingError;
         },
         createRelease,
@@ -1111,7 +1291,7 @@ describe('github', () => {
       const releaser = createReleaser({
         getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
         createRelease: vi.fn().mockRejectedValue(releaseError),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: [] };
         },
       });
@@ -1142,7 +1322,7 @@ describe('github', () => {
       const releaser = createReleaser({
         getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
         createRelease,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: [] };
         },
       });
@@ -1160,7 +1340,7 @@ describe('github', () => {
       const releaser = createReleaser({
         getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
         createRelease,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: [] };
         },
       });
@@ -1185,7 +1365,7 @@ describe('github', () => {
       const releaser = createReleaser({
         getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
         createRelease,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: [] };
         },
       });
@@ -1206,7 +1386,7 @@ describe('github', () => {
         const releaser = createReleaser({
           getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
           createRelease,
-          allReleases: async function* () {
+          releaseCandidatePages: async function* () {
             yield { data: [] };
           },
         });
@@ -1243,7 +1423,7 @@ describe('github', () => {
           createRelease: createReleaseSpy,
           updateRelease: () => Promise.reject('Not implemented'),
           finalizeRelease: () => Promise.reject('Not implemented'),
-          allReleases: async function* () {
+          releaseCandidatePages: async function* () {
             yield { data: [] };
           },
           listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -1264,52 +1444,118 @@ describe('github', () => {
       );
     });
 
-    it('passes previous_tag_name through when updating a release with generated notes', async () => {
-      const existingRelease: Release = {
-        id: 1,
-        upload_url: 'test',
-        html_url: 'test',
-        tag_name: 'v1.0.0',
-        name: 'test',
-        body: 'existing body',
-        target_commitish: 'main',
-        draft: false,
-        prerelease: false,
-        assets: [],
-      };
-      const updateReleaseSpy = vi.fn(async () => ({ data: existingRelease }));
+    const floatingRelease: Release = {
+      id: 73,
+      upload_url: 'upload',
+      html_url: 'html',
+      tag_name: 'latest',
+      name: null,
+      body: 'Keep these notes',
+      target_commitish: 'historic-commit',
+      draft: false,
+      prerelease: true,
+      assets: [{ id: 5, name: 'asset.zip' }],
+    };
+    const floatingConfig = { ...config, github_ref: 'refs/heads/build', input_tag_name: 'latest' };
 
-      await release(
+    it.each([true, false])('skips unchanged metadata on a release with draft=%s', async (draft) => {
+      const existing = { ...floatingRelease, draft };
+      const releaser = createReleaser({
+        getReleaseByTag: vi.fn().mockResolvedValue({ data: existing }),
+      });
+      const result = await release(
         {
-          ...config,
-          input_generate_release_notes: true,
-          input_previous_tag: 'v0.9.0',
+          ...floatingConfig,
+          input_name: '',
+          input_target_commitish: existing.target_commitish,
+          input_prerelease: true,
+          input_body: existing.body ?? undefined,
+          input_files: ['asset.zip'],
         },
-        {
-          getReleaseByTag: () => Promise.resolve({ data: existingRelease }),
-          createRelease: () => Promise.reject('Not implemented'),
-          updateRelease: updateReleaseSpy,
-          finalizeRelease: () => Promise.reject('Not implemented'),
-          allReleases: async function* () {
-            yield { data: [existingRelease] };
-          },
-          listReleaseAssets: () => Promise.reject('Not implemented'),
-          deleteReleaseAsset: () => Promise.reject('Not implemented'),
-          deleteRelease: () => Promise.reject('Not implemented'),
-          updateReleaseAsset: () => Promise.reject('Not implemented'),
-          uploadReleaseAsset: () => Promise.reject('Not implemented'),
-        },
-        1,
+        releaser,
       );
-
-      expect(updateReleaseSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          release_id: existingRelease.id,
-          generate_release_notes: true,
-          previous_tag_name: 'v0.9.0',
-        }),
-      );
+      expect(result).toEqual({ release: existing, created: false });
+      expect(releaser.updateRelease).not.toHaveBeenCalled();
     });
+
+    it.each([
+      { input_name: 'Release title' },
+      { input_body: 'Release body' },
+      { input_body: 'More notes', input_append_body: true },
+      { input_prerelease: false },
+      { input_target_commitish: 'new-commit' },
+      { input_generate_release_notes: true },
+      { input_make_latest: 'false' as const },
+      { input_discussion_category_name: 'Announcements' },
+    ])('propagates a forbidden requested mutation: %j', async (inputs) => {
+      const forbidden = { status: 403, message: 'Forbidden' };
+      const releaser = createReleaser({
+        getReleaseByTag: vi.fn().mockResolvedValue({ data: floatingRelease }),
+        updateRelease: vi.fn().mockRejectedValue(forbidden),
+      });
+      await expect(release({ ...floatingConfig, ...inputs }, releaser)).rejects.toBe(forbidden);
+      expect(releaser.updateRelease).toHaveBeenCalledOnce();
+      expect(releaser.createRelease).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [undefined, false, ''],
+      ['Manual prefix', false, 'Manual prefix'],
+      [undefined, true, 'existing body'],
+      ['Another entry', true, 'existing body\nAnother entry'],
+    ] as const)(
+      'regenerates notes with body=%s and append=%s',
+      async (input_body, append, seed) => {
+        const existingRelease: Release = {
+          id: 1,
+          upload_url: 'test',
+          html_url: 'test',
+          tag_name: 'v1.0.0',
+          name: 'test',
+          body: 'existing body',
+          target_commitish: 'main',
+          draft: false,
+          prerelease: false,
+          assets: [],
+        };
+        const updateReleaseSpy = vi.fn(async () => ({ data: existingRelease }));
+
+        await release(
+          {
+            ...config,
+            input_generate_release_notes: true,
+            input_body,
+            input_append_body: append,
+            input_previous_tag: 'v0.9.0',
+          },
+          {
+            getReleaseByTag: () => Promise.resolve({ data: existingRelease }),
+            createRelease: () => Promise.reject('Not implemented'),
+            updateRelease: updateReleaseSpy,
+            finalizeRelease: () => Promise.reject('Not implemented'),
+            releaseCandidatePages: async function* () {
+              yield { data: [existingRelease] };
+            },
+            listReleaseAssets: () => Promise.reject('Not implemented'),
+            deleteReleaseAsset: () => Promise.reject('Not implemented'),
+            deleteRelease: () => Promise.reject('Not implemented'),
+            updateReleaseAsset: () => Promise.reject('Not implemented'),
+            uploadReleaseAsset: () => Promise.reject('Not implemented'),
+          },
+          1,
+        );
+
+        expect(updateReleaseSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            release_id: existingRelease.id,
+            body: seed,
+            generate_release_notes: true,
+            previous_tag_name: 'v0.9.0',
+          }),
+          existingRelease.target_commitish,
+        );
+      },
+    );
 
     it('creates published prereleases without the forced draft-first path', async () => {
       const prereleaseConfig = {
@@ -1340,7 +1586,7 @@ describe('github', () => {
         createRelease: createReleaseSpy,
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: created ? [createdRelease] : [] };
         },
         listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -1385,7 +1631,7 @@ describe('github', () => {
       const updateRelease = vi.fn().mockResolvedValue({ data: updatedRelease });
       const releaser = createReleaser({
         getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: [existingRelease] };
         },
         createRelease,
@@ -1413,6 +1659,7 @@ describe('github', () => {
           draft: false,
           prerelease: true,
         }),
+        existingRelease.target_commitish,
       );
       expect(createRelease).not.toHaveBeenCalled();
     });
@@ -1450,12 +1697,12 @@ describe('github', () => {
         getReleaseByTag,
         updateRelease,
         createRelease,
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: [replacementRelease] };
         },
       });
 
-      await expect(release(config, releaser, 1)).resolves.toEqual({
+      await expect(release({ ...config, input_name: 'v1.0.0' }, releaser, 1)).resolves.toEqual({
         release: replacementRelease,
         created: true,
       });
@@ -1504,7 +1751,9 @@ describe('github', () => {
           createRelease,
         });
 
-        await expect(release(config, releaser, 1)).rejects.toBe(updateError);
+        await expect(release({ ...config, input_name: 'v1.0.0' }, releaser, 1)).rejects.toBe(
+          updateError,
+        );
         expect(updateRelease).toHaveBeenCalledOnce();
         expect(createRelease).not.toHaveBeenCalled();
       },
@@ -1534,7 +1783,7 @@ describe('github', () => {
       const deleteRelease = unexpected('deleteRelease');
       const releaser = createReleaser({
         getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: [existingDraft] };
         },
         createRelease,
@@ -1558,6 +1807,7 @@ describe('github', () => {
           draft: true,
           prerelease: true,
         }),
+        existingDraft.target_commitish,
       );
       expect(createRelease).not.toHaveBeenCalled();
       expect(deleteRelease).not.toHaveBeenCalled();
@@ -1583,7 +1833,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets,
@@ -1692,7 +1942,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets: () => Promise.resolve([]),
@@ -1750,7 +2000,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets,
@@ -1856,7 +2106,7 @@ describe('github', () => {
             },
           }),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: createAttempts > 0 ? [existingRelease] : [] };
         },
         listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -1900,7 +2150,7 @@ describe('github', () => {
           createRelease: () => Promise.reject('Not implemented'),
           updateRelease: updateReleaseSpy,
           finalizeRelease: () => Promise.reject('Not implemented'),
-          allReleases: async function* () {
+          releaseCandidatePages: async function* () {
             yield { data: [existingRelease] };
           },
           listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -1917,11 +2167,7 @@ describe('github', () => {
         repo: 'repo',
         tag: 'v1.0.0',
       });
-      expect(updateReleaseSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tag_name: 'v1.0.0',
-        }),
-      );
+      expect(updateReleaseSpy).not.toHaveBeenCalled();
       assert.equal(result.release.id, existingRelease.id);
       assert.equal(result.created, false);
     });
@@ -1968,7 +2214,7 @@ describe('github', () => {
         },
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: lookupCount > 1 ? [duplicateRelease, canonicalRelease] : [] };
         },
         listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -2018,7 +2264,7 @@ describe('github', () => {
           created = true;
           return { data: createdRelease };
         }),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: created ? [createdRelease, manualDraft] : [] };
         },
         deleteRelease,
@@ -2066,7 +2312,7 @@ describe('github', () => {
         },
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: created ? [duplicateRelease, canonicalRelease] : [] };
         },
         listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -2122,7 +2368,7 @@ describe('github', () => {
           created = true;
           return { data: createdRelease };
         }),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield {
             data: created ? [refreshedCreatedRelease, canonicalRelease] : [],
           };
@@ -2181,7 +2427,7 @@ describe('github', () => {
         },
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           yield { data: lookupCount > 1 ? [canonicalRelease] : [] };
         },
         listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -2217,7 +2463,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets: () => Promise.reject('Not implemented'),
@@ -2289,7 +2535,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets: listReleaseAssetsSpy,
@@ -2363,7 +2609,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets: listReleaseAssetsSpy,
@@ -2420,7 +2666,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets: listReleaseAssetsSpy,
@@ -2484,7 +2730,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets: listReleaseAssetsSpy,
@@ -2536,7 +2782,7 @@ describe('github', () => {
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
         finalizeRelease: () => Promise.reject('Not implemented'),
-        allReleases: async function* () {
+        releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
         listReleaseAssets: () => Promise.reject('Not implemented'),
