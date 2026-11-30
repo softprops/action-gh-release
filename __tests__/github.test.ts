@@ -1264,6 +1264,60 @@ describe('github', () => {
       );
     });
 
+    const floatingRelease: Release = {
+      id: 73,
+      upload_url: 'upload',
+      html_url: 'html',
+      tag_name: 'latest',
+      name: null,
+      body: 'Keep these notes',
+      target_commitish: 'historic-commit',
+      draft: false,
+      prerelease: true,
+      assets: [{ id: 5, name: 'asset.zip' }],
+    };
+    const floatingConfig = { ...config, github_ref: 'refs/heads/build', input_tag_name: 'latest' };
+
+    it.each([true, false])('skips unchanged metadata on a release with draft=%s', async (draft) => {
+      const existing = { ...floatingRelease, draft };
+      const releaser = createReleaser({
+        getReleaseByTag: vi.fn().mockResolvedValue({ data: existing }),
+      });
+      const result = await release(
+        {
+          ...floatingConfig,
+          input_name: '',
+          input_target_commitish: existing.target_commitish,
+          input_prerelease: true,
+          input_body: existing.body ?? undefined,
+          input_files: ['asset.zip'],
+        },
+        releaser,
+      );
+      expect(result).toEqual({ release: existing, created: false });
+      expect(releaser.updateRelease).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      { input_name: 'Release title' },
+      { input_body: 'Release body' },
+      { input_body: 'More notes', input_append_body: true },
+      { input_prerelease: false },
+      { input_target_commitish: 'new-commit' },
+      { input_generate_release_notes: true },
+      { input_make_latest: 'false' as const },
+      { input_discussion_category_name: 'Announcements' },
+    ])('propagates a forbidden requested mutation: %j', async (inputs) => {
+      const forbidden = { status: 403, message: 'Forbidden' };
+      const releaser = createReleaser({
+        getReleaseByTag: vi.fn().mockResolvedValue({ data: floatingRelease }),
+        updateRelease: vi.fn().mockRejectedValue(forbidden),
+      });
+      await expect(release({ ...floatingConfig, ...inputs }, releaser)).rejects.toBe(forbidden);
+      expect(releaser.updateRelease).toHaveBeenCalledOnce();
+      expect(releaser.createRelease).not.toHaveBeenCalled();
+    });
+
     it.each([
       [undefined, false, ''],
       ['Manual prefix', false, 'Manual prefix'],
@@ -1466,7 +1520,7 @@ describe('github', () => {
         },
       });
 
-      await expect(release(config, releaser, 1)).resolves.toEqual({
+      await expect(release({ ...config, input_name: 'v1.0.0' }, releaser, 1)).resolves.toEqual({
         release: replacementRelease,
         created: true,
       });
@@ -1515,7 +1569,9 @@ describe('github', () => {
           createRelease,
         });
 
-        await expect(release(config, releaser, 1)).rejects.toBe(updateError);
+        await expect(release({ ...config, input_name: 'v1.0.0' }, releaser, 1)).rejects.toBe(
+          updateError,
+        );
         expect(updateRelease).toHaveBeenCalledOnce();
         expect(createRelease).not.toHaveBeenCalled();
       },
@@ -1928,11 +1984,7 @@ describe('github', () => {
         repo: 'repo',
         tag: 'v1.0.0',
       });
-      expect(updateReleaseSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tag_name: 'v1.0.0',
-        }),
-      );
+      expect(updateReleaseSpy).not.toHaveBeenCalled();
       assert.equal(result.release.id, existingRelease.id);
       assert.equal(result.created, false);
     });

@@ -641,9 +641,7 @@ export const release = async (
       console.log(`⚠️ ${diagnostic}`);
       throw new ReleaseAccessError(diagnostic, error);
     }
-    console.log(
-      `⚠️ Unexpected error fetching GitHub release for tag ${config.github_ref}: ${error}`,
-    );
+    console.log(`⚠️ Unexpected error fetching GitHub release for tag ${tag}: ${error}`);
     throw error;
   }
 
@@ -662,7 +660,7 @@ export const release = async (
   }
 
   try {
-    let existingRelease: Release = _release!;
+    const existingRelease = _release;
     console.log(`Found release ${existingRelease.name} (with id=${existingRelease.id})`);
 
     const release_id = existingRelease.id;
@@ -698,6 +696,20 @@ export const release = async (
 
     const make_latest = config.input_make_latest;
 
+    if (
+      tag_name === existingRelease.tag_name &&
+      (!config.input_name || name === existingRelease.name) &&
+      body === existingReleaseBody &&
+      target_commitish === existingRelease.target_commitish &&
+      prerelease === existingRelease.prerelease &&
+      !generate_release_notes &&
+      make_latest === undefined &&
+      !discussion_category_name
+    ) {
+      console.log(`Release ${tag} metadata is unchanged; skipping the release update`);
+      return { release: existingRelease, created: false };
+    }
+
     const release = await releaser.updateRelease({
       owner,
       repo,
@@ -722,9 +734,7 @@ export const release = async (
       throw error;
     }
     if (getErrorStatus(error) !== 404) {
-      console.log(
-        `⚠️ Unexpected error fetching GitHub release for tag ${config.github_ref}: ${error}`,
-      );
+      console.log(`⚠️ Unexpected error updating GitHub release for tag ${tag}: ${error}`);
       throw error;
     }
 
