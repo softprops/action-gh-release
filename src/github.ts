@@ -681,15 +681,14 @@ export const release = async (
 
     const tag_name = tag;
     const name = config.input_name || existingRelease.name || tag;
-    // revisit: support a new body-concat-strategy input for accumulating
-    // body parts as a release gets updated. some users will likely want this while
-    // others won't previously this was duplicating content for most which
-    // no one wants
     const workflowBody = releaseBody(config) || '';
     const existingReleaseBody = existingRelease.body || '';
     let body: string;
     if (config.input_append_body && workflowBody && existingReleaseBody) {
       body = existingReleaseBody + '\n' + workflowBody;
+    } else if (generate_release_notes && !config.input_append_body) {
+      // The generated block is added later; do not use the old block as its prefix.
+      body = workflowBody;
     } else {
       body = workflowBody || existingReleaseBody;
     }

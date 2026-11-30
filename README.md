@@ -207,6 +207,10 @@ comparison range does not match the release series you want to publish.
     generate_release_notes: true
 ```
 
+On reruns, `generate_release_notes: true` replaces the existing release body with
+fresh notes unless `append_body: true` is set. To keep a manual introduction,
+supply it via `body` or `body_path` on each run.
+
 ### 💅 Customizing
 
 #### inputs
