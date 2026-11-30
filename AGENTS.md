@@ -58,7 +58,7 @@ For code changes, run:
 - `npm run build`
 - `npm test`
 
-For behavior changes, also run the relevant external regression workflow(s) in `action-gh-release-test` against the exact ref under test.
+For runtime changes, test the committed bundle against the previous behavior and exact candidate SHA in [the consumer testbed](https://github.com/ruitest2/action-gh-release-test). Follow [RELEASE.md](RELEASE.md) for the full qualification gate. Keep run links and historical findings in the testbed's version journal, not here.
 
 ## Release and Triage Conventions
 
