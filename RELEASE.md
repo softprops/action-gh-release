@@ -30,7 +30,10 @@ Use this checklist when cutting a new `action-gh-release` release.
    - Do not bypass branch protection or tag an unmerged release branch.
 7. After merge, fetch `origin/master` and resolve the exact merged release commit.
    - Confirm that commit contains the expected package version and top changelog entry.
-   - When the PR is squash-merged, do not assume the release branch commit is the release commit.
+   - When the PR is merged, qualify the **exact commit to tag**. A green PR build does not certify a different merge SHA.
+   - Follow the [testbed matrix and commands](https://github.com/ruitest2/action-gh-release-test/blob/main/TESTS.md). Resolve the previous stable annotated tag to its commit; run the applicable matrix against that SHA and the final release-candidate SHA. Run the action from its checkout **without** rebuilding it in the harness: consumers execute `dist/index.js`.
+   - Record action and harness SHAs, per-lane workflow links, expected baseline defects, skips with reasons, and fixture cleanup in a [version-specific regression journal](https://github.com/ruitest2/action-gh-release-test/tree/main/docs). A baseline failure explains a difference; it does not excuse an unexpected candidate failure. Hold the tag for any unexplained result, missing required lane, or leaked fixture.
+   - To reproduce a release smoke against either SHA, run `gh workflow run e2e.yml -R ruitest2/action-gh-release-test --ref main -f action_repository=softprops/action-gh-release -f action_ref="$SHA"`. This is a smoke test, not the entire qualification matrix.
 8. Create and push the full annotated version tag on the merged release commit.
    - Example: `git tag -a vX.Y.Z -m "vX.Y.Z" <release-commit>`
    - Push only the full version tag first, then wait for its tag-triggered CI to pass.
