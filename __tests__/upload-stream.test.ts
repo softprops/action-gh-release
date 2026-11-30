@@ -105,15 +105,16 @@ const startUploadServer = async (
 
     const status = responseStatus(receipts.length - 1);
     response.writeHead(status, { 'content-type': 'application/json' });
+    const body =
+      status === 404
+        ? {
+            message: 'Not Found',
+            documentation_url:
+              'https://docs.github.com/rest/releases/assets#update-a-release-asset',
+          }
+        : { message: 'Validation Failed', errors: [{ code: 'already_exists' }] };
     response.end(
-      JSON.stringify(
-        status === 201
-          ? { id: 123, name: url.searchParams.get('name') }
-          : {
-              message: 'Validation Failed',
-              errors: [{ code: 'already_exists' }],
-            },
-      ),
+      JSON.stringify(status === 201 ? { id: 123, name: url.searchParams.get('name') } : body),
     );
   });
 
@@ -325,6 +326,53 @@ describe('release asset upload transport', () => {
       await closeServer(server);
     }
   });
+
+  it('rejects an upload 404 when the refreshed release has no assets', async () => {
+    const fixture = fixtures[0];
+    const { server, uploadUrl, receipts } = await startUploadServer(() => 404);
+    const releaser = new GitHubReleaser(getOctokit(config.github_token));
+    const list = vi.spyOn(releaser, 'listReleaseAssets').mockResolvedValue([]);
+    const remove = vi.spyOn(releaser, 'deleteReleaseAsset').mockResolvedValue(undefined);
+
+    try {
+      await expect(upload(config, releaser, uploadUrl, fixture.path, [], 1)).rejects.toMatchObject({
+        status: 404,
+      });
+      expect(list).toHaveBeenCalledWith({ owner: 'owner', repo: 'repo', release_id: 1 });
+      expect(receipts.map(({ method }) => method)).toEqual(['POST']);
+      expect(remove).not.toHaveBeenCalled();
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it.each([404, 422])(
+    'does not repeat deletion after a replacement POST returns %i',
+    async (status) => {
+      const fixture = fixtures[0];
+      const { server, uploadUrl, receipts } = await startUploadServer(
+        (index) => [422, status, 201][index] ?? 201,
+      );
+      const releaser = new GitHubReleaser(getOctokit(config.github_token));
+      // A later conflict can belong to a different writer. Its asset is not ours to delete.
+      vi.spyOn(releaser, 'listReleaseAssets')
+        .mockResolvedValueOnce([{ id: 9, name: fixture.name }])
+        .mockResolvedValue(status === 422 ? [{ id: 10, name: fixture.name }] : []);
+      const remove = vi.spyOn(releaser, 'deleteReleaseAsset').mockResolvedValue(undefined);
+
+      try {
+        await expect(
+          upload(config, releaser, uploadUrl, fixture.path, [], 1),
+        ).rejects.toMatchObject({
+          status,
+        });
+        expect(receipts.map(({ method }) => method)).toEqual(['POST', 'POST']);
+        expect(remove.mock.calls.map(([asset]) => asset.asset_id)).toEqual([9]);
+      } finally {
+        await closeServer(server);
+      }
+    },
+  );
 
   it('falls back to the release-scoped delete route through the real Octokit request path', async () => {
     const requests: Array<{
