@@ -459,6 +459,30 @@ describe('github', () => {
       });
     });
 
+    it.each([404, 403, 500])(
+      'handles a candidate GET returning %i during draft discovery',
+      async (status) => {
+        const error = { status };
+        const releaser = lookupClient({
+          graphql: vi.fn().mockResolvedValue(
+            metadataPage([
+              { databaseId: target.id - 1, tagName: target.tag_name },
+              { databaseId: target.id, tagName: target.tag_name },
+            ]),
+          ),
+          rest: {
+            repos: {
+              getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
+              getRelease: vi.fn().mockRejectedValueOnce(error).mockResolvedValue({ data: target }),
+            },
+          },
+        });
+        const found = findTagFromReleases(releaser, 'owner', 'repo', target.tag_name);
+        if (status === 404) await expect(found).resolves.toBe(target);
+        else await expect(found).rejects.toBe(error);
+      },
+    );
+
     it.each([404, 405, 501])(
       'retains REST draft discovery for an unsupported endpoint (%i)',
       async (status) => {
