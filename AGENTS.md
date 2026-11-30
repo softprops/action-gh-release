@@ -76,5 +76,5 @@ For runtime changes, test the committed bundle against the previous behavior and
 - Preserve the current upload/finalize flow unless there is strong evidence it needs to change.
 - Prefer upload-time semantics over filesystem mutation.
 - Be careful with parsing changes around `files`, path handling, and Windows compatibility.
-- Be careful with race-condition fixes; verify both local tests and consumer-repo concurrency harnesses.
+- For upload races, test the API error and the final downloaded bytes, not just job status. Compare exact refs in the consumer harness; do not add delete-and-retry loops to coordinate independent publishers.
 - Do not assume a refactor is safe just because tests are green. This action’s behavior is heavily shaped by GitHub API edge cases.

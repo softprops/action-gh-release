@@ -147,6 +147,18 @@ jobs:
 
 > **⚠️ Note for Windows:** Both `\` and `/` path separators are accepted in `files` globs. If you need to match a literal glob metacharacter such as `[` or `]`, keep escaping the metacharacter itself in the pattern.
 
+**Use one publisher per release.** Matrix builds can run in parallel: give their artifacts distinct filenames, then collect them in one publish job that `needs` the builds. GitHub's [asset API](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset) does not replace file contents atomically. With `overwrite_files: true`, replacement deletes the old asset before uploading the new one. Competing writers can fail or leave no asset, even if one job reports success. Identical contents do not make concurrent uploads safe.
+
+If multiple tag-triggered workflow runs in the same repository can publish the same tag, use the same job-level group in **every** publisher:
+
+```yaml
+concurrency:
+  group: publish-release-${{ github.ref }}
+  cancel-in-progress: false
+```
+
+Key the group on the actual target repository and tag if they differ from the triggering ref. Concurrency groups do not coordinate across repositories or guarantee FIFO order. `preserve_order` orders uploads only within one invocation; `overwrite_files: false` skips a file already seen but is not a lock.
+
 If your release assets are generated under a subdirectory, set `working_directory`
 and keep the `files` patterns relative to that directory.
 
