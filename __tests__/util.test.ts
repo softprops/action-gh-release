@@ -399,6 +399,13 @@ describe('util', () => {
     it('resolves files relative to working_directory', async () => {
       assert.deepStrictEqual(paths(['data/**/*'], 'tests'), ['tests/data/foo/bar.txt']);
     });
+
+    it('keeps the first match for overlapping and repeated patterns', () => {
+      assert.deepStrictEqual(paths(['README.md', 'action.yml', 'README.*', 'action.yml']), [
+        'README.md',
+        'action.yml',
+      ]);
+    });
   });
 
   describe('unmatchedPatterns', () => {
