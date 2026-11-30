@@ -583,6 +583,49 @@ describe('github', () => {
       expect(createRelease.mock.calls[0][0]).not.toHaveProperty('previous_tag_name');
     });
 
+    it.each([
+      ['historical-sha', undefined],
+      ['new-target', 'new-target'],
+    ])(
+      'uses target %s for notes but only patches a changed target',
+      async (target, patchTarget) => {
+        const generateReleaseNotes = vi.fn().mockResolvedValue({ data: { body: 'fresh notes' } });
+        const updateRelease = vi.fn().mockResolvedValue({ data: {} });
+        // This adapter test exercises only the two release endpoints below.
+        const client = {
+          rest: { repos: { generateReleaseNotes, updateRelease } },
+        } as unknown as ConstructorParameters<typeof GitHubReleaser>[0];
+        const releaser = new GitHubReleaser(client);
+        await releaser.updateRelease(
+          {
+            owner: 'owner',
+            repo: 'repo',
+            release_id: 42,
+            tag_name: 'latest',
+            target_commitish: target,
+            name: 'New title',
+            body: undefined,
+            draft: true,
+            prerelease: false,
+            generate_release_notes: true,
+            discussion_category_name: undefined,
+            make_latest: undefined,
+          },
+          'historical-sha',
+        );
+        expect(generateReleaseNotes).toHaveBeenCalledWith(
+          expect.objectContaining({ target_commitish: target }),
+        );
+        expect(updateRelease).toHaveBeenCalledWith(
+          expect.objectContaining({
+            target_commitish: patchTarget,
+            name: 'New title',
+            body: 'fresh notes',
+          }),
+        );
+      },
+    );
+
     it('passes discussion_category_name when finalizing a release', async () => {
       const updateRelease = vi.fn(async () => ({
         data: {
@@ -1264,52 +1307,118 @@ describe('github', () => {
       );
     });
 
-    it('passes previous_tag_name through when updating a release with generated notes', async () => {
-      const existingRelease: Release = {
-        id: 1,
-        upload_url: 'test',
-        html_url: 'test',
-        tag_name: 'v1.0.0',
-        name: 'test',
-        body: 'existing body',
-        target_commitish: 'main',
-        draft: false,
-        prerelease: false,
-        assets: [],
-      };
-      const updateReleaseSpy = vi.fn(async () => ({ data: existingRelease }));
+    const floatingRelease: Release = {
+      id: 73,
+      upload_url: 'upload',
+      html_url: 'html',
+      tag_name: 'latest',
+      name: null,
+      body: 'Keep these notes',
+      target_commitish: 'historic-commit',
+      draft: false,
+      prerelease: true,
+      assets: [{ id: 5, name: 'asset.zip' }],
+    };
+    const floatingConfig = { ...config, github_ref: 'refs/heads/build', input_tag_name: 'latest' };
 
-      await release(
+    it.each([true, false])('skips unchanged metadata on a release with draft=%s', async (draft) => {
+      const existing = { ...floatingRelease, draft };
+      const releaser = createReleaser({
+        getReleaseByTag: vi.fn().mockResolvedValue({ data: existing }),
+      });
+      const result = await release(
         {
-          ...config,
-          input_generate_release_notes: true,
-          input_previous_tag: 'v0.9.0',
+          ...floatingConfig,
+          input_name: '',
+          input_target_commitish: existing.target_commitish,
+          input_prerelease: true,
+          input_body: existing.body ?? undefined,
+          input_files: ['asset.zip'],
         },
-        {
-          getReleaseByTag: () => Promise.resolve({ data: existingRelease }),
-          createRelease: () => Promise.reject('Not implemented'),
-          updateRelease: updateReleaseSpy,
-          finalizeRelease: () => Promise.reject('Not implemented'),
-          allReleases: async function* () {
-            yield { data: [existingRelease] };
-          },
-          listReleaseAssets: () => Promise.reject('Not implemented'),
-          deleteReleaseAsset: () => Promise.reject('Not implemented'),
-          deleteRelease: () => Promise.reject('Not implemented'),
-          updateReleaseAsset: () => Promise.reject('Not implemented'),
-          uploadReleaseAsset: () => Promise.reject('Not implemented'),
-        },
-        1,
+        releaser,
       );
-
-      expect(updateReleaseSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          release_id: existingRelease.id,
-          generate_release_notes: true,
-          previous_tag_name: 'v0.9.0',
-        }),
-      );
+      expect(result).toEqual({ release: existing, created: false });
+      expect(releaser.updateRelease).not.toHaveBeenCalled();
     });
+
+    it.each([
+      { input_name: 'Release title' },
+      { input_body: 'Release body' },
+      { input_body: 'More notes', input_append_body: true },
+      { input_prerelease: false },
+      { input_target_commitish: 'new-commit' },
+      { input_generate_release_notes: true },
+      { input_make_latest: 'false' as const },
+      { input_discussion_category_name: 'Announcements' },
+    ])('propagates a forbidden requested mutation: %j', async (inputs) => {
+      const forbidden = { status: 403, message: 'Forbidden' };
+      const releaser = createReleaser({
+        getReleaseByTag: vi.fn().mockResolvedValue({ data: floatingRelease }),
+        updateRelease: vi.fn().mockRejectedValue(forbidden),
+      });
+      await expect(release({ ...floatingConfig, ...inputs }, releaser)).rejects.toBe(forbidden);
+      expect(releaser.updateRelease).toHaveBeenCalledOnce();
+      expect(releaser.createRelease).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [undefined, false, ''],
+      ['Manual prefix', false, 'Manual prefix'],
+      [undefined, true, 'existing body'],
+      ['Another entry', true, 'existing body\nAnother entry'],
+    ] as const)(
+      'regenerates notes with body=%s and append=%s',
+      async (input_body, append, seed) => {
+        const existingRelease: Release = {
+          id: 1,
+          upload_url: 'test',
+          html_url: 'test',
+          tag_name: 'v1.0.0',
+          name: 'test',
+          body: 'existing body',
+          target_commitish: 'main',
+          draft: false,
+          prerelease: false,
+          assets: [],
+        };
+        const updateReleaseSpy = vi.fn(async () => ({ data: existingRelease }));
+
+        await release(
+          {
+            ...config,
+            input_generate_release_notes: true,
+            input_body,
+            input_append_body: append,
+            input_previous_tag: 'v0.9.0',
+          },
+          {
+            getReleaseByTag: () => Promise.resolve({ data: existingRelease }),
+            createRelease: () => Promise.reject('Not implemented'),
+            updateRelease: updateReleaseSpy,
+            finalizeRelease: () => Promise.reject('Not implemented'),
+            allReleases: async function* () {
+              yield { data: [existingRelease] };
+            },
+            listReleaseAssets: () => Promise.reject('Not implemented'),
+            deleteReleaseAsset: () => Promise.reject('Not implemented'),
+            deleteRelease: () => Promise.reject('Not implemented'),
+            updateReleaseAsset: () => Promise.reject('Not implemented'),
+            uploadReleaseAsset: () => Promise.reject('Not implemented'),
+          },
+          1,
+        );
+
+        expect(updateReleaseSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            release_id: existingRelease.id,
+            body: seed,
+            generate_release_notes: true,
+            previous_tag_name: 'v0.9.0',
+          }),
+          existingRelease.target_commitish,
+        );
+      },
+    );
 
     it('creates published prereleases without the forced draft-first path', async () => {
       const prereleaseConfig = {
@@ -1413,6 +1522,7 @@ describe('github', () => {
           draft: false,
           prerelease: true,
         }),
+        existingRelease.target_commitish,
       );
       expect(createRelease).not.toHaveBeenCalled();
     });
@@ -1455,7 +1565,7 @@ describe('github', () => {
         },
       });
 
-      await expect(release(config, releaser, 1)).resolves.toEqual({
+      await expect(release({ ...config, input_name: 'v1.0.0' }, releaser, 1)).resolves.toEqual({
         release: replacementRelease,
         created: true,
       });
@@ -1504,7 +1614,9 @@ describe('github', () => {
           createRelease,
         });
 
-        await expect(release(config, releaser, 1)).rejects.toBe(updateError);
+        await expect(release({ ...config, input_name: 'v1.0.0' }, releaser, 1)).rejects.toBe(
+          updateError,
+        );
         expect(updateRelease).toHaveBeenCalledOnce();
         expect(createRelease).not.toHaveBeenCalled();
       },
@@ -1558,6 +1670,7 @@ describe('github', () => {
           draft: true,
           prerelease: true,
         }),
+        existingDraft.target_commitish,
       );
       expect(createRelease).not.toHaveBeenCalled();
       expect(deleteRelease).not.toHaveBeenCalled();
@@ -1917,11 +2030,7 @@ describe('github', () => {
         repo: 'repo',
         tag: 'v1.0.0',
       });
-      expect(updateReleaseSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          tag_name: 'v1.0.0',
-        }),
-      );
+      expect(updateReleaseSpy).not.toHaveBeenCalled();
       assert.equal(result.release.id, existingRelease.id);
       assert.equal(result.created, false);
     });

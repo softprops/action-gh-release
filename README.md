@@ -207,6 +207,10 @@ comparison range does not match the release series you want to publish.
     generate_release_notes: true
 ```
 
+On reruns, `generate_release_notes: true` replaces the existing release body with
+fresh notes unless `append_body: true` is set. To keep a manual introduction,
+supply it via `body` or `body_path` on each run.
+
 ### 💅 Customizing
 
 #### inputs
@@ -240,7 +244,10 @@ attempted first, then falling back on `body` if the path can not be read from.
 
 💡 When the release info keys (such as `name`, `body`, `prerelease`, etc.) are not
 explicitly set and there is already an existing release for the tag, the release
-will retain its original info.
+will retain its original info. Uploading assets to an existing release does not
+require a release metadata update when its requested values are unchanged.
+Other edits also leave `target_commitish` out of the update unless it changes.
+If a requested metadata change is denied, the action fails before uploading.
 
 💡 Draft status is handled separately during finalization. If the action reuses an
 existing draft release, set `draft: true` to keep it draft; if `draft` is omitted,
