@@ -2,8 +2,8 @@
 
 Release reruns now replace generated notes instead of duplicating them, and asset-only runs skip unchanged release metadata. Explicitly requested edits still fail if GitHub denies them. Draft discovery avoids downloading unrelated releases' asset lists, and overlapping file patterns upload each matched path once.
 
-- Notes and metadata: @ump45nose (#844) and @danoli3 (#852), integrated in #872. With `generate_release_notes: true`, existing text is replaced unless `append_body` is enabled; supply a `body` to retain an explicit prefix.
-- Draft lookup: @cxzhong (#834), integrated in #871. Servers without a GraphQL endpoint retain a REST fallback.
+- Notes and metadata: @ump45nose (#844) and @danoli3 (#852), integrated in #872. With `generate_release_notes: true`, reruns replace existing notes, including manual edits. Supply `body` or `body_path` on each run to keep an introduction. Set `append_body: true` only if you want the old text and another generated block.
+- Draft lookup: @cxzhong (#834), integrated in #871. A draft deleted by another job during lookup no longer hides other matching drafts. Servers without a GraphQL endpoint retain a REST fallback.
 - Overlapping globs: @simpleqt (#860). This deduplicates matched paths, not distinct files with the same asset name.
 - Documentation and maintenance: corrected CI badge by @sarankumar1325 (#858); dependency updates in #870.
 

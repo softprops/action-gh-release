@@ -361,12 +361,17 @@ export class GitHubReleaser implements Releaser {
       for (const node of nodes) {
         if (node?.tagName !== tag) continue;
         if (node.databaseId === null) throw new Error(`Missing release ID for tag ${tag}`);
-        const { data } = await this.github.rest.repos.getRelease({
-          owner,
-          repo,
-          release_id: node.databaseId,
-        });
-        matches.push(data);
+        try {
+          const { data } = await this.github.rest.repos.getRelease({
+            owner,
+            repo,
+            release_id: node.databaseId,
+          });
+          matches.push(data);
+        } catch (error) {
+          // Another job may have removed this draft since the metadata page was read.
+          if (getErrorStatus(error) !== 404) throw error;
+        }
       }
       yield { data: matches };
       if (!pageInfo.hasNextPage) return;
