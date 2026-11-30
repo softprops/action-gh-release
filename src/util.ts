@@ -174,35 +174,31 @@ export const normalizeFilePattern = (
   return normalizeGlobPattern(expandHomePattern(pattern, homeDirectory), platform);
 };
 
+function* patternFiles(pattern: string, cwd?: string): Generator<string> {
+  for (const match of glob.sync(normalizeFilePattern(pattern), {
+    cwd,
+    dot: true,
+    absolute: false,
+  })) {
+    const file = cwd && !pathLib.isAbsolute(match) ? pathLib.join(cwd, match) : match;
+    try {
+      if (statSync(file).isFile()) yield file;
+    } catch {
+      // Ignore matches that can no longer be read.
+    }
+  }
+}
+
 export const paths = (patterns: string[], cwd?: string): string[] => {
-  return patterns.reduce((acc: string[], pattern: string): string[] => {
-    const matches = glob.sync(normalizeFilePattern(pattern), { cwd, dot: true, absolute: false });
-    const resolved = matches
-      .map((p) => (cwd && !pathLib.isAbsolute(p) ? pathLib.join(cwd, p) : p))
-      .filter((p) => {
-        try {
-          return statSync(p).isFile();
-        } catch {
-          return false;
-        }
-      });
-    return acc.concat(resolved);
-  }, []);
+  const files = new Set<string>();
+  for (const pattern of patterns) {
+    for (const file of patternFiles(pattern, cwd)) files.add(file);
+  }
+  return [...files];
 };
 
 export const unmatchedPatterns = (patterns: string[], cwd?: string): string[] => {
-  return patterns.reduce((acc: string[], pattern: string): string[] => {
-    const matches = glob.sync(normalizeFilePattern(pattern), { cwd, dot: true, absolute: false });
-    const files = matches.filter((p) => {
-      try {
-        const full = cwd && !pathLib.isAbsolute(p) ? pathLib.join(cwd, p) : p;
-        return statSync(full).isFile();
-      } catch {
-        return false;
-      }
-    });
-    return acc.concat(files.length == 0 ? [pattern] : []);
-  }, []);
+  return patterns.filter((pattern) => patternFiles(pattern, cwd).next().done);
 };
 
 export const isTag = (ref: string): boolean => {
