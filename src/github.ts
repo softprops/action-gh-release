@@ -181,10 +181,8 @@ export interface Releaser {
   createRelease(params: ReleaseMutationParams): Promise<{ data: Release }>;
 
   updateRelease(
-    params: ReleaseMutationParams & {
-      release_id: number;
-      target_commitish: string;
-    },
+    params: ReleaseMutationParams & { release_id: number },
+    existingTarget: string,
   ): Promise<{ data: Release }>;
 
   finalizeRelease(params: {
@@ -299,12 +297,14 @@ export class GitHubReleaser implements Releaser {
   }
 
   async updateRelease(
-    params: ReleaseMutationParams & {
-      release_id: number;
-      target_commitish: string;
-    },
+    params: ReleaseMutationParams & { release_id: number },
+    existingTarget: string,
   ): Promise<{ data: Release }> {
-    return this.github.rest.repos.updateRelease(await this.prepareReleaseMutation(params));
+    const update = await this.prepareReleaseMutation(params);
+    // Note generation needs the resolved target; resending it in the PATCH
+    // can require workflow permissions even for an unrelated title change.
+    if (update.target_commitish === existingTarget) update.target_commitish = undefined;
+    return this.github.rest.repos.updateRelease(update);
   }
 
   async finalizeRelease(params: {
@@ -724,9 +724,7 @@ export const release = async (
       console.log(`⚠️ ${diagnostic}`);
       throw new ReleaseAccessError(diagnostic, error);
     }
-    console.log(
-      `⚠️ Unexpected error fetching GitHub release for tag ${config.github_ref}: ${error}`,
-    );
+    console.log(`⚠️ Unexpected error fetching GitHub release for tag ${tag}: ${error}`);
     throw error;
   }
 
@@ -745,7 +743,7 @@ export const release = async (
   }
 
   try {
-    let existingRelease: Release = _release!;
+    const existingRelease = _release;
     console.log(`Found release ${existingRelease.name} (with id=${existingRelease.id})`);
 
     const release_id = existingRelease.id;
@@ -764,15 +762,14 @@ export const release = async (
 
     const tag_name = tag;
     const name = config.input_name || existingRelease.name || tag;
-    // revisit: support a new body-concat-strategy input for accumulating
-    // body parts as a release gets updated. some users will likely want this while
-    // others won't previously this was duplicating content for most which
-    // no one wants
     const workflowBody = releaseBody(config) || '';
     const existingReleaseBody = existingRelease.body || '';
     let body: string;
     if (config.input_append_body && workflowBody && existingReleaseBody) {
       body = existingReleaseBody + '\n' + workflowBody;
+    } else if (generate_release_notes && !config.input_append_body) {
+      // The generated block is added later; do not use the old block as its prefix.
+      body = workflowBody;
     } else {
       body = workflowBody || existingReleaseBody;
     }
@@ -782,21 +779,38 @@ export const release = async (
 
     const make_latest = config.input_make_latest;
 
-    const release = await releaser.updateRelease({
-      owner,
-      repo,
-      release_id,
-      tag_name,
-      target_commitish,
-      name,
-      body,
-      draft: existingRelease.draft,
-      prerelease,
-      discussion_category_name,
-      generate_release_notes,
-      make_latest,
-      previous_tag_name,
-    });
+    if (
+      tag_name === existingRelease.tag_name &&
+      (!config.input_name || name === existingRelease.name) &&
+      body === existingReleaseBody &&
+      target_commitish === existingRelease.target_commitish &&
+      prerelease === existingRelease.prerelease &&
+      !generate_release_notes &&
+      make_latest === undefined &&
+      !discussion_category_name
+    ) {
+      console.log(`Release ${tag} metadata is unchanged; skipping the release update`);
+      return { release: existingRelease, created: false };
+    }
+
+    const release = await releaser.updateRelease(
+      {
+        owner,
+        repo,
+        release_id,
+        tag_name,
+        target_commitish,
+        name,
+        body,
+        draft: existingRelease.draft,
+        prerelease,
+        discussion_category_name,
+        generate_release_notes,
+        make_latest,
+        previous_tag_name,
+      },
+      existingRelease.target_commitish,
+    );
     return {
       release: release.data,
       created: false,
@@ -806,9 +820,7 @@ export const release = async (
       throw error;
     }
     if (getErrorStatus(error) !== 404) {
-      console.log(
-        `⚠️ Unexpected error fetching GitHub release for tag ${config.github_ref}: ${error}`,
-      );
+      console.log(`⚠️ Unexpected error updating GitHub release for tag ${tag}: ${error}`);
       throw error;
     }
 
