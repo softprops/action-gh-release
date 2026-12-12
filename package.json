@@ -29,7 +29,7 @@
     "@actions/github": "^9.1.1",
     "@octokit/plugin-retry": "^8.1.1",
     "@octokit/plugin-throttling": "^11.0.5",
-    "glob": "^14.0.6",
+    "glob": "^15.0.0",
     "mime-types": "^3.0.2"
   },
   "devDependencies": {
@@ -37,7 +37,7 @@
     "@types/node": "^24",
     "@vitest/coverage-v8": "^5.1.2",
     "esbuild": "^0.28.2",
-    "prettier": "3.10.1",
+    "prettier": "3.10.2",
     "typescript": "^7.0.2",
     "vitest": "^5.0.0"
   }
