@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "lib": ["ES2024"]
+  },
+  "include": ["__tests__/**/*.ts"],
+  "exclude": ["node_modules"]
+}
