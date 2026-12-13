@@ -211,7 +211,7 @@ describe('run', () => {
       'fixture/dist/action.zip',
       initialRelease.assets,
       initialRelease.id,
-      expect.any(Set),
+      { replaced: expect.any(Set), digests: expect.any(Map) },
     );
   });
 
@@ -397,7 +397,7 @@ describe('run', () => {
       'nightly.zip',
       selectedRelease.assets,
       77,
-      expect.any(Set),
+      { replaced: expect.any(Set), digests: expect.any(Map) },
     );
     expect(mocks.finalizeRelease).toHaveBeenCalledWith(
       config,
@@ -621,7 +621,10 @@ describe('run', () => {
           status: 422,
           response: { data: { errors: [{ code: 'already_exists' }] } },
         })
-        .mockResolvedValueOnce({ status: 201, data: replacement }),
+        .mockImplementationOnce(async ({ data }) => {
+          await new Response(data).arrayBuffer();
+          return { status: 201, data: replacement };
+        }),
     };
     mocks.GitHubReleaser.mockImplementationOnce(function () {
       return releaser;

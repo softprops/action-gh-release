@@ -15,6 +15,13 @@ import { join } from 'path';
 import { inspect } from 'node:util';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
+const acceptedUpload =
+  (asset: Release['assets'][number]): Releaser['uploadReleaseAsset'] =>
+  async ({ data }) => {
+    await new Response(data).arrayBuffer();
+    return { status: 201, data: asset };
+  };
+
 const unexpected = (method: string) =>
   vi.fn().mockRejectedValue(new Error(`Unexpected ${method} call`));
 
@@ -314,6 +321,29 @@ describe('github', () => {
     };
 
     const uploadedAssetIds = new Set([7]);
+    const digests = new Map([[7, `sha256:${'a'.repeat(64)}`]]);
+
+    it('fails on mismatched published bytes before a later listing can hide them', async () => {
+      const published = {
+        ...releaseToInspect,
+        assets: [{ id: 7, name: 'asset', digest: `sha256:${'b'.repeat(64)}` }],
+      };
+      const releaser = createReleaser();
+      await expect(
+        listReleaseAssets(config, releaser, published, uploadedAssetIds, digests),
+      ).rejects.toThrow('SHA-256 mismatch');
+      expect(releaser.listReleaseAssets).not.toHaveBeenCalled();
+    });
+    it('does not discard a digest mismatch while refreshing other missing IDs', async () => {
+      const list = vi
+        .fn()
+        .mockResolvedValueOnce([{ id: 7, name: 'asset', digest: `sha256:${'0'.repeat(64)}` }]);
+      const releaser = createReleaser({ listReleaseAssets: list });
+      await expect(
+        listReleaseAssets(config, releaser, releaseToInspect, new Set([7, 8]), digests),
+      ).rejects.toThrow('SHA-256 mismatch');
+      expect(list).toHaveBeenCalledOnce();
+    });
 
     it('returns assets with the repository and release parameters', async () => {
       const assets = [{ id: 7, name: 'action.zip' }];
@@ -321,7 +351,7 @@ describe('github', () => {
       const releaser = createReleaser({ listReleaseAssets: listReleaseAssetsSpy });
 
       await expect(
-        listReleaseAssets(config, releaser, releaseToInspect, uploadedAssetIds),
+        listReleaseAssets(config, releaser, releaseToInspect, uploadedAssetIds, digests),
       ).resolves.toBe(assets);
       expect(listReleaseAssetsSpy).toHaveBeenCalledOnce();
       expect(listReleaseAssetsSpy).toHaveBeenCalledWith({
@@ -340,7 +370,7 @@ describe('github', () => {
       const releaser = createReleaser({ listReleaseAssets: listReleaseAssetsSpy });
 
       await expect(
-        listReleaseAssets(config, releaser, releaseToInspect, uploadedAssetIds, 2),
+        listReleaseAssets(config, releaser, releaseToInspect, uploadedAssetIds, digests, 2),
       ).resolves.toBe(assets);
       expect(listReleaseAssetsSpy).toHaveBeenCalledTimes(2);
     });
@@ -359,6 +389,7 @@ describe('github', () => {
         releaser,
         releaseToInspect,
         uploadedAssetIds,
+        digests,
         2,
       ).catch((e) => e);
 
@@ -378,7 +409,7 @@ describe('github', () => {
     it('does not call the API with a zero attempt budget', async () => {
       const releaser = createReleaser({});
       await expect(
-        listReleaseAssets(config, releaser, releaseToInspect, uploadedAssetIds, 0),
+        listReleaseAssets(config, releaser, releaseToInspect, uploadedAssetIds, digests, 0),
       ).rejects.toThrow('Listing release assets failed after 0 attempts.');
       expect(releaser.listReleaseAssets).not.toHaveBeenCalled();
     });
@@ -1986,10 +2017,7 @@ describe('github', () => {
           status: 422,
           response: { data: { errors: [{ code: 'already_exists' }] } },
         })
-        .mockResolvedValueOnce({
-          status: 201,
-          data: { id: 123, name: 'release.txt' },
-        });
+        .mockImplementationOnce(acceptedUpload({ id: 123, name: 'release.txt' }));
 
       const listReleaseAssets = vi.fn().mockResolvedValue([{ id: 99, name: 'release.txt' }]);
       const deleteReleaseAsset = vi.fn().mockResolvedValue(undefined);
@@ -2142,10 +2170,9 @@ describe('github', () => {
           status: 422,
           response: { data: { errors: [{ code: 'already_exists' }] } },
         })
-        .mockResolvedValueOnce({
-          status: 201,
-          data: { id: 123, name: 'default.config', label: '.config' },
-        });
+        .mockImplementationOnce(
+          acceptedUpload({ id: 123, name: 'default.config', label: '.config' }),
+        );
 
       const listReleaseAssets = vi
         .fn()
@@ -2611,15 +2638,7 @@ describe('github', () => {
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: () => Promise.reject('Not implemented'),
         updateReleaseAsset: updateReleaseAssetSpy,
-        uploadReleaseAsset: () =>
-          Promise.resolve({
-            status: 201,
-            data: {
-              id: 1,
-              name: 'default.config',
-              label: '',
-            },
-          }),
+        uploadReleaseAsset: acceptedUpload({ id: 1, name: 'default.config', label: '' }),
       };
 
       try {
@@ -2661,7 +2680,7 @@ describe('github', () => {
             data: { ...receipt, id, label: 'release.txt' },
           });
         const releaser = createReleaser({
-          uploadReleaseAsset: vi.fn().mockResolvedValue({ status: 201, data: receipt }),
+          uploadReleaseAsset: acceptedUpload(receipt),
           listReleaseAssets: vi.fn().mockResolvedValue([{ ...receipt, id }]),
           updateReleaseAsset: update,
         });
@@ -2686,7 +2705,7 @@ describe('github', () => {
     it('does not substitute a different asset ID returned by a label PATCH', async () => {
       const receipt = { id: 1, name: 'normalized.txt' };
       const releaser = createReleaser({
-        uploadReleaseAsset: vi.fn().mockResolvedValue({ status: 201, data: receipt }),
+        uploadReleaseAsset: acceptedUpload(receipt),
         updateReleaseAsset: vi.fn().mockResolvedValue({ data: { ...receipt, id: 2 } }),
       });
       const result = await upload(
@@ -2726,15 +2745,7 @@ describe('github', () => {
               label: '.config',
             },
           }),
-        uploadReleaseAsset: () =>
-          Promise.resolve({
-            status: 201,
-            data: {
-              id: 2,
-              name: 'default.config',
-              label: '',
-            },
-          }),
+        uploadReleaseAsset: acceptedUpload({ id: 2, name: 'default.config', label: '' }),
       };
 
       try {

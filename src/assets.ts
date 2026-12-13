@@ -1,5 +1,5 @@
 import { basename } from 'path';
-import type { Release, Releaser, UploadResponse, RemoteAsset, AssetMatcher } from './github';
+import type { Release, Releaser, RemoteAsset, AssetMatcher } from './github';
 import { alignAssetName, type Config } from './util';
 import {
   getErrorStatus,
@@ -8,7 +8,13 @@ import {
   hasValidationErrorCode,
 } from './api-errors';
 import { readWithBackoff, sleep } from './retry';
-import { prepareFile, sendFile, mimeOrDefault } from './upload-transport';
+import {
+  prepareFile,
+  sendFile,
+  mimeOrDefault,
+  checkDigest,
+  type UploadedFile,
+} from './upload-transport';
 const releaseAssetMatchesName = (name: string, asset: RemoteAsset): boolean =>
   asset.name === name || asset.name === alignAssetName(name) || asset.label === name;
 
@@ -34,7 +40,7 @@ export const upload = async (
   path: string,
   currentAssets: RemoteAsset[],
   releaseId: number,
-  replacedAssetIds?: Set<number>,
+  receipts?: { replaced: Set<number>; digests: Map<number, string> },
 ): Promise<RemoteAsset | null> => {
   const [owner, repo] = config.github_repository.split('/');
   const name = basename(path);
@@ -76,7 +82,7 @@ export const upload = async (
     prepareFile(path, name, previous, (asset_id) =>
       releaser.deleteReleaseAsset({ owner, repo, release_id: releaseId, asset_id }),
     );
-  const maybeRestoreAssetLabel = async (uploadedAsset: RemoteAsset) => {
+  const maybeRestoreAssetLabel = async (uploadedAsset: RemoteAsset, digest: string) => {
     if (!uploadedAsset.name || uploadedAsset.name === name || !uploadedAsset.id) {
       return uploadedAsset;
     }
@@ -100,12 +106,16 @@ export const upload = async (
       const errorStatus = getErrorStatus(error);
 
       if (errorStatus === 404 && releaseId !== undefined) {
-        try {
-          // Only the POST receipt identifies the asset we may relabel.
-          const visible = await findReleaseAsset((asset) => asset.id === uploadedAsset.id);
-          if (visible) return await updateAssetLabel();
-        } catch (refreshError) {
-          console.warn(`error refreshing release assets for ${name}: ${refreshError}`);
+        // A label is optional; an observed content mismatch is not.
+        const visible = await findReleaseAsset((asset) => asset.id === uploadedAsset.id).catch(
+          () => undefined,
+        );
+        if (visible) {
+          checkDigest(visible, digest);
+          return updateAssetLabel().catch(() => {
+            console.warn(`Could not restore the label for asset ${uploadedAsset.id}`);
+            return uploadedAsset;
+          });
         }
       }
 
@@ -114,7 +124,7 @@ export const upload = async (
     }
   };
 
-  const handleUploadedAsset = async (resp: UploadResponse) => {
+  const handleUploadedAsset = async ({ response: resp, digest }: UploadedFile) => {
     const json = resp.data;
     if (resp.status !== 201) {
       throw new Error(
@@ -123,7 +133,12 @@ export const upload = async (
         }\n${json.message}\n${JSON.stringify(json.errors)}`,
       );
     }
-    const assetWithLabel = await maybeRestoreAssetLabel(json);
+    if (!Number.isSafeInteger(json.id) || json.id <= 0)
+      throw new Error(`Invalid upload receipt for ${name}`);
+    checkDigest(json, digest);
+    const assetWithLabel = await maybeRestoreAssetLabel(json, digest);
+    if (assetWithLabel !== json) checkDigest(assetWithLabel, digest);
+    receipts?.digests.set(json.id, digest);
     console.log(`✅ Uploaded ${name}`);
     return assetWithLabel;
   };
@@ -156,8 +171,10 @@ export const upload = async (
         1,
       );
       if (latestAsset) {
+        const previousDigest = receipts?.digests.get(latestAsset.id);
+        if (previousDigest) checkDigest(latestAsset, previousDigest);
         const replacement = await prepare(latestAsset);
-        replacedAssetIds?.add(latestAsset.id);
+        receipts?.replaced.add(latestAsset.id);
         return await handleUploadedAsset(
           await sendFile(releaser, config.github_token, endpoint, name, mime, replacement),
         );
@@ -175,6 +192,7 @@ export const upload = async (
  * @param releaser - The GitHub API wrapper for release operations
  * @param release - The existing release to be checked
  * @param uploadedAssetIds - Successful uploads still expected on the release
+ * @param digests - SHA-256 receipts keyed by the provider's upload IDs
  * @param maxRetries - The maximum number of attempts to get an initial listing
  */
 export const listReleaseAssets = async (
@@ -182,18 +200,28 @@ export const listReleaseAssets = async (
   releaser: Releaser,
   release: Release,
   uploadedAssetIds: ReadonlySet<number>,
+  digests: ReadonlyMap<number, string>,
   maxRetries: number = 3,
 ): Promise<RemoteAsset[]> => {
   const [owner, repo] = config.github_repository.split('/');
   const params = { owner, repo, release_id: release.id };
+  for (const asset of release.assets) {
+    const digest = digests.get(asset.id);
+    if (digest && uploadedAssetIds.has(asset.id)) checkDigest(asset, digest);
+  }
   let assets = await readWithBackoff(
     () => releaser.listReleaseAssets(params),
     maxRetries,
     'Listing release assets',
   );
-  const missingIds = (listing: ReadonlyArray<{ id: number }>) => {
+  const missingIds = (listing: readonly RemoteAsset[]) => {
     const missing = new Set(uploadedAssetIds);
-    for (const asset of listing) missing.delete(asset.id);
+    for (const asset of listing) {
+      if (!uploadedAssetIds.has(asset.id)) continue;
+      const digest = digests.get(asset.id);
+      if (digest) checkDigest(asset, digest);
+      missing.delete(asset.id);
+    }
     return missing;
   };
   if (!missingIds(assets).size) return assets;
