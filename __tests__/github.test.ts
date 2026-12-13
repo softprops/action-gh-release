@@ -8,6 +8,7 @@ import {
 } from '../src/github';
 import { listReleaseAssets, upload } from '../src/assets';
 import { mimeOrDefault } from '../src/upload-transport';
+import { lookup, types } from 'mime-types';
 
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
@@ -71,6 +72,22 @@ describe('github', () => {
   };
 
   describe('mimeOrDefault', () => {
+    it('preserves library content types for registered extensions and special basenames', () => {
+      const names = Object.keys(types).map((ext) => `build/Artifact.${ext.toUpperCase()}`);
+      names.push(
+        'JSON',
+        '.html',
+        'build/.html',
+        'no-extension',
+        'file.',
+        'file.constructor',
+        'file.__proto__',
+      );
+      for (const name of names) {
+        expect(mimeOrDefault(name), name).toBe(lookup(name) || 'application/octet-stream');
+      }
+    });
+
     it('returns a specific mime for common path', async () => {
       assert.equal(mimeOrDefault('foo.tar.gz'), 'application/gzip');
     });
