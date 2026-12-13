@@ -264,10 +264,11 @@ require a release metadata update when its requested values are unchanged.
 Other edits also leave `target_commitish` out of the update unless it changes.
 If a requested metadata change is denied, the action fails before uploading.
 
-Up to eight files upload at once by default. This limits open files and memory
-use, but many small files on high-latency connections can take longer than in
-v3.0.6. Where practical, publish one checksum manifest instead of a separate
-checksum file per binary. `preserve_order: true` still uploads one file at a time.
+Parallel uploads keep at most eight asset files open. Small files (up to
+16 KiB) can be read and closed before transmission, allowing more requests
+to overlap when the runner has enough resources. Larger files stream in
+bounded chunks. `preserve_order: true` uploads one file at a time in the
+original order regardless of size.
 
 The action opens a replacement file before deleting the existing asset, but a
 failed upload can still leave it missing. Parallel uploads stop scheduling new

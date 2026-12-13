@@ -447,11 +447,15 @@ export class GitHubReleaser implements Releaser {
     token: string;
     data: UploadBody;
   }): Promise<UploadResponse> {
+    // Fetch computes Content-Length for a snapshot. Supplying it as well
+    // duplicates the header. Never let a redirect replay a buffered POST.
+    const buffered = Buffer.isBuffer(params.data);
     return this.github.request<RemoteAsset>({
       method: 'POST',
       url: params.url,
+      ...(buffered && { request: { redirect: 'error' } }),
       headers: {
-        'content-length': `${params.size}`,
+        ...(!buffered && { 'content-length': `${params.size}` }),
         'content-type': params.mime,
         authorization: `token ${params.token}`,
       },

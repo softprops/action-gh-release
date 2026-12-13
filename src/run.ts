@@ -4,8 +4,7 @@ import { env } from 'process';
 import { GitHubReleaser, release, finalizeRelease, type RemoteAsset } from './github';
 import { upload, listReleaseAssets } from './assets';
 import { errorMessage, isTag, parseConfig, paths, unmatchedPatterns, uploadUrl } from './util';
-
-const MAX_CONCURRENT_UPLOADS = 8;
+import { requestBudget, uploadQueue } from './upload-queue';
 
 export async function run(): Promise<void> {
   try {
@@ -25,13 +24,16 @@ export async function run(): Promise<void> {
     }
 
     const releaser = new GitHubReleaser(getOctokit(config.github_token));
+    const budget =
+      config.input_files?.length && !config.input_preserve_order ? requestBudget() : undefined;
     const releaseResult = await release(config, releaser);
     let rel = releaseResult.release;
     const releaseWasCreated = releaseResult.created;
     const uploadedAssetIds = new Set<number>();
     const digests = new Map<number, string>();
     if (config.input_files && config.input_files.length > 0) {
-      const files = paths(config.input_files, config.input_working_directory);
+      const sizes = new Map<string, number>();
+      const files = paths(config.input_files, config.input_working_directory, sizes);
       if (files.length === 0) {
         if (config.input_fail_on_unmatched_files) {
           throw new Error(`⚠️ ${config.input_files} does not include a valid file.`);
@@ -42,24 +44,25 @@ export async function run(): Promise<void> {
       const replacedAssetIds = new Set<number>();
       const receipts = { replaced: replacedAssetIds, digests };
       const url = uploadUrl(rel.upload_url);
-      const limit = config.input_preserve_order ? 1 : MAX_CONCURRENT_UPLOADS;
-      let next = 0;
-      let failure: { error: unknown } | undefined;
-      const worker = async () => {
-        try {
-          while (!failure && next < files.length) {
-            const path = files[next++];
-            const asset = await upload(config, releaser, url, path, rel.assets, rel.id, receipts);
-            if (asset?.id !== undefined) uploadedAssetIds.add(asset.id);
-          }
-        } catch (error) {
-          // Stop claiming files, but drain active uploads even if the first rejection was undefined.
-          failure ??= { error };
-        }
-      };
-
-      await Promise.all(Array.from({ length: Math.min(limit, files.length) }, worker));
-      if (failure) throw failure.error;
+      await uploadQueue(
+        files,
+        sizes,
+        !!config.input_preserve_order,
+        async (path, read) => {
+          const asset = await upload(
+            config,
+            releaser,
+            url,
+            path,
+            rel.assets,
+            rel.id,
+            receipts,
+            read,
+          );
+          if (asset?.id !== undefined) uploadedAssetIds.add(asset.id);
+        },
+        budget,
+      );
       for (const id of replacedAssetIds) uploadedAssetIds.delete(id);
     }
 

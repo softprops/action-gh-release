@@ -1,11 +1,12 @@
 import { open, type FileHandle } from 'fs/promises';
 import { lookup } from 'mime-types';
-import { createHash } from 'node:crypto';
+import { createHash, hash as hashBytes } from 'node:crypto';
+import type { Snapshot } from './upload-queue';
 import type { Releaser, RemoteAsset, UploadResponse } from './github';
 
 export type UploadedFile = { response: UploadResponse; digest: string };
 
-export type UploadBody = ReadableStream<Uint8Array<ArrayBufferLike>>;
+export type UploadBody = ReadableStream<Uint8Array<ArrayBufferLike>> | Buffer<ArrayBuffer>;
 
 export function checkDigest(asset: RemoteAsset, expected: string): 'verified' | 'unavailable' {
   if (typeof asset.digest !== 'string' || !/^sha256:/i.test(asset.digest)) return 'unavailable';
@@ -24,9 +25,15 @@ export async function prepareFile(
   name: string,
   previous: { id: number } | undefined,
   remove: (id: number) => Promise<void>,
+  read?: Snapshot,
 ) {
   if (previous && (!Number.isSafeInteger(previous.id) || previous.id <= 0)) {
     throw new Error(`Invalid release asset ID for ${name}; refusing to delete`);
+  }
+  if (read) {
+    const data = await read(path, previous !== undefined);
+    if (previous) await remove(previous.id);
+    return data;
   }
   const fh = await open(path);
   try {
@@ -48,8 +55,20 @@ export async function sendFile(
   endpoint: URL,
   name: string,
   mime: string,
-  { fh, size }: { fh: FileHandle; size: number },
+  prepared: { fh: FileHandle; size: number } | Buffer<ArrayBuffer>,
 ): Promise<UploadedFile> {
+  if (Buffer.isBuffer(prepared)) {
+    const digest = `sha256:${hashBytes('sha256', prepared)}`;
+    const response = await releaser.uploadReleaseAsset({
+      url: endpoint.toString(),
+      size: prepared.length,
+      mime,
+      token,
+      data: prepared,
+    });
+    return { response, digest };
+  }
+  const { fh, size } = prepared;
   try {
     console.log(`⬆️ Uploading ${name}...`);
     const hash = createHash('sha256');
@@ -66,7 +85,7 @@ export async function sendFile(
             const chunk = buffer.subarray(0, bytesRead);
             hash.update(chunk);
             controller.enqueue(chunk);
-            remaining -= bytesRead;
+            remaining -= chunk.length;
           }
           if (remaining === 0) controller.close();
         },

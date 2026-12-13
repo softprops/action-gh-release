@@ -203,7 +203,7 @@ describe('run', () => {
 
     await run();
 
-    expect(mocks.paths).toHaveBeenCalledWith(['dist/*.zip'], 'fixture');
+    expect(mocks.paths).toHaveBeenCalledWith(['dist/*.zip'], 'fixture', expect.any(Map));
     expect(mocks.upload).toHaveBeenCalledWith(
       config,
       mocks.releaser,
@@ -212,6 +212,7 @@ describe('run', () => {
       initialRelease.assets,
       initialRelease.id,
       { replaced: expect.any(Set), digests: expect.any(Map) },
+      undefined,
     );
   });
 
@@ -398,6 +399,7 @@ describe('run', () => {
       selectedRelease.assets,
       77,
       { replaced: expect.any(Set), digests: expect.any(Map) },
+      undefined,
     );
     expect(mocks.finalizeRelease).toHaveBeenCalledWith(
       config,
