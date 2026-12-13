@@ -1,3 +1,7 @@
+## 3.0.6
+
+- maintenance release with updated dependencies
+
 ## 3.0.5
 
 Release reruns now replace generated notes instead of duplicating them, and asset-only runs skip unchanged release metadata. Explicitly requested edits still fail if GitHub denies them. Draft discovery avoids downloading unrelated releases' asset lists, and overlapping file patterns upload each matched path once.
