@@ -96,6 +96,8 @@ export async function run(): Promise<void> {
     console.log(`🎉 Release ready at ${rel.html_url}`);
     setOutput('url', rel.html_url);
     setOutput('id', rel.id.toString());
+    setOutput('created', String(releaseWasCreated && rel.id === releaseResult.release.id));
+    setOutput('tag_name', rel.tag_name);
     setOutput('upload_url', rel.upload_url);
   } catch (error: unknown) {
     setFailed(errorMessage(error));

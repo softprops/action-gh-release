@@ -409,6 +409,51 @@ describe('run', () => {
     });
     expect(mocks.setOutput).toHaveBeenCalledWith('id', '77');
     expect(mocks.setOutput).toHaveBeenCalledWith('url', publishedRelease.html_url);
+    expect(mocks.setOutput).toHaveBeenCalledWith('created', 'false');
+    expect(mocks.setOutput).toHaveBeenCalledWith('tag_name', 'nightly');
+  });
+
+  it.each([
+    ['a new draft', true, false, true],
+    ['a new published prerelease', false, true, true],
+    ['a rerun on a published release', false, false, false],
+    ['a canonical draft selected instead of our duplicate', true, false, false],
+  ] as const)('reports creation ownership for %s', async (_case, draft, prerelease, created) => {
+    config = { ...config, input_draft: draft, input_prerelease: prerelease };
+    const selected = { ...initialRelease, draft, prerelease };
+    mocks.release.mockResolvedValue({ release: selected, created });
+    mocks.finalizeRelease.mockResolvedValue(selected);
+
+    await run();
+
+    expect(mocks.setOutput).toHaveBeenCalledWith('created', String(created));
+    expect(mocks.setOutput).toHaveBeenCalledWith('tag_name', 'v1.0.0');
+    expect(mocks.releaser.listReleaseAssets).not.toHaveBeenCalled();
+  });
+
+  it('reports the final tag when publishing a newly created draft', async () => {
+    mocks.finalizeRelease.mockResolvedValue({
+      ...initialRelease,
+      draft: false,
+      tag_name: 'stable',
+    });
+
+    await run();
+
+    expect(mocks.setOutput).toHaveBeenCalledWith('created', 'true');
+    expect(mocks.setOutput).toHaveBeenCalledWith('tag_name', 'stable');
+  });
+
+  it('withholds outputs if the final asset refresh fails', async () => {
+    config = { ...config, input_files: ['asset.zip'] };
+    mocks.paths.mockReturnValue(['asset.zip']);
+    mocks.upload.mockResolvedValue({ id: 7 });
+    mocks.releaser.listReleaseAssets.mockRejectedValue(new Error('refresh failed'));
+
+    await run();
+
+    expect(mocks.setFailed).toHaveBeenCalledWith('refresh failed');
+    expect(mocks.setOutput).not.toHaveBeenCalled();
   });
 
   it('leaves an existing draft recoverable when an upload fails', async () => {
@@ -426,6 +471,7 @@ describe('run', () => {
 
     expect(mocks.finalizeRelease).not.toHaveBeenCalled();
     expect(mocks.setFailed).toHaveBeenCalledWith('upload failed');
+    expect(mocks.setOutput).not.toHaveBeenCalled();
   });
 
   it('finalizes after uploads and outputs only newly uploaded assets without uploader data', async () => {
@@ -467,6 +513,7 @@ describe('run', () => {
     ]);
     expect(mocks.setOutput).toHaveBeenCalledWith('url', finalizedRelease.html_url);
     expect(mocks.setOutput).toHaveBeenCalledWith('id', '42');
+    expect(mocks.setOutput).toHaveBeenCalledWith('created', 'false');
     expect(mocks.setOutput).toHaveBeenCalledWith('upload_url', finalizedRelease.upload_url);
   });
 
