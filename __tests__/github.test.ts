@@ -2649,271 +2649,55 @@ describe('github', () => {
       }
     });
 
-    it('refreshes release assets when the uploaded renamed asset is not immediately patchable', async () => {
-      const tempDir = mkdtempSync(join(tmpdir(), 'gh-release-dotfile-'));
-      const dotfilePath = join(tempDir, '.config');
-      writeFileSync(dotfilePath, 'config');
-
-      const updateReleaseAssetSpy = vi
-        .fn()
-        .mockRejectedValueOnce({ status: 404 })
-        .mockResolvedValueOnce({
-          data: {
-            id: 2,
-            name: 'default.config',
-            label: '.config',
-          },
+    it.each([1, 2])(
+      'only retries a failed label PATCH against its own ID (visible ID %i)',
+      async (id) => {
+        vi.useFakeTimers({ toFake: ['setTimeout'] });
+        const receipt = { id: 1, name: 'normalized.txt', label: null };
+        const update = vi
+          .fn()
+          .mockRejectedValueOnce({ status: 404 })
+          .mockResolvedValue({
+            data: { ...receipt, id, label: 'release.txt' },
+          });
+        const releaser = createReleaser({
+          uploadReleaseAsset: vi.fn().mockResolvedValue({ status: 201, data: receipt }),
+          listReleaseAssets: vi.fn().mockResolvedValue([{ ...receipt, id }]),
+          updateReleaseAsset: update,
         });
-      const listReleaseAssetsSpy = vi.fn().mockResolvedValue([
-        {
-          id: 2,
-          name: 'default.config',
-          label: '',
-        },
-      ]);
-      const releaser: Releaser = {
-        getRelease: unexpected('getRelease'),
-        getReleaseByTag: () => Promise.reject('Not implemented'),
-        createRelease: () => Promise.reject('Not implemented'),
-        updateRelease: () => Promise.reject('Not implemented'),
-        finalizeRelease: () => Promise.reject('Not implemented'),
-        releaseCandidatePages: async function* () {
-          throw new Error('Not implemented');
-        },
-        listReleaseAssets: listReleaseAssetsSpy,
-        deleteReleaseAsset: () => Promise.reject('Not implemented'),
-        deleteRelease: () => Promise.reject('Not implemented'),
-        updateReleaseAsset: updateReleaseAssetSpy,
-        uploadReleaseAsset: () =>
-          Promise.resolve({
-            status: 201,
-            data: {
-              id: 1,
-              name: 'default.config',
-              label: '',
-            },
-          }),
-      };
-
-      try {
-        const result = await upload(
+        const pending = upload(
           config,
           releaser,
-          'https://uploads.github.com/repos/owner/repo/releases/1/assets',
-          dotfilePath,
+          'https://uploads.example.test/assets',
+          '__tests__/release.txt',
           [],
           1,
         );
-
-        expect(updateReleaseAssetSpy).toHaveBeenNthCalledWith(1, {
-          owner: 'owner',
-          repo: 'repo',
-          asset_id: 1,
-          name: 'default.config',
-          label: '.config',
-        });
-        expect(listReleaseAssetsSpy.mock.calls[0][0]).toEqual({
-          owner: 'owner',
-          repo: 'repo',
-          release_id: 1,
-        });
-        expect(updateReleaseAssetSpy).toHaveBeenNthCalledWith(2, {
-          owner: 'owner',
-          repo: 'repo',
-          asset_id: 2,
-          name: 'default.config',
-          label: '.config',
-        });
-        expect(result).toEqual({
-          id: 2,
-          name: 'default.config',
-          label: '.config',
-        });
-      } finally {
-        rmSync(tempDir, { recursive: true, force: true });
-      }
-    });
-
-    it('treats update-a-release-asset 404 as success when a matching asset is present after refresh', async () => {
-      const tempDir = mkdtempSync(join(tmpdir(), 'gh-release-dotfile-'));
-      const dotfilePath = join(tempDir, '.config');
-      writeFileSync(dotfilePath, 'config');
-
-      const listReleaseAssetsSpy = vi.fn().mockResolvedValue([
-        {
-          id: 2,
-          name: 'default.config',
-          label: '.config',
-        },
-      ]);
-      const releaser: Releaser = {
-        getRelease: unexpected('getRelease'),
-        getReleaseByTag: () => Promise.reject('Not implemented'),
-        createRelease: () => Promise.reject('Not implemented'),
-        updateRelease: () => Promise.reject('Not implemented'),
-        finalizeRelease: () => Promise.reject('Not implemented'),
-        releaseCandidatePages: async function* () {
-          throw new Error('Not implemented');
-        },
-        listReleaseAssets: listReleaseAssetsSpy,
-        deleteReleaseAsset: () => Promise.reject('Not implemented'),
-        deleteRelease: () => Promise.reject('Not implemented'),
-        updateReleaseAsset: () => Promise.reject('Not implemented'),
-        uploadReleaseAsset: () =>
-          Promise.reject({
-            status: 404,
-            message:
-              'Not Found - https://docs.github.com/rest/releases/assets#update-a-release-asset',
-          }),
-      };
-
-      try {
-        const result = await upload(
-          config,
-          releaser,
-          'https://uploads.github.com/repos/owner/repo/releases/1/assets',
-          dotfilePath,
-          [],
-          1,
+        await vi.waitFor(() => expect(releaser.listReleaseAssets).toHaveBeenCalled());
+        await vi.runAllTimersAsync();
+        const result = await pending;
+        expect(update.mock.calls.map(([params]) => params.asset_id)).toEqual(
+          id === 1 ? [1, 1] : [1],
         );
+        expect(result).toEqual(id === 1 ? { ...receipt, label: 'release.txt' } : receipt);
+      },
+    );
 
-        expect(listReleaseAssetsSpy.mock.calls[0][0]).toEqual({
-          owner: 'owner',
-          repo: 'repo',
-          release_id: 1,
-        });
-        expect(result).toEqual({
-          id: 2,
-          name: 'default.config',
-          label: '.config',
-        });
-      } finally {
-        rmSync(tempDir, { recursive: true, force: true });
-      }
-    });
-
-    it('treats upload-endpoint 404s as release asset metadata failures when the docs link matches', async () => {
-      const tempDir = mkdtempSync(join(tmpdir(), 'gh-release-dotfile-'));
-      const dotfilePath = join(tempDir, '.config');
-      writeFileSync(dotfilePath, 'config');
-
-      const listReleaseAssetsSpy = vi.fn().mockResolvedValue([
-        {
-          id: 2,
-          name: 'default.config',
-          label: '.config',
-        },
-      ]);
-      const releaser: Releaser = {
-        getRelease: unexpected('getRelease'),
-        getReleaseByTag: () => Promise.reject('Not implemented'),
-        createRelease: () => Promise.reject('Not implemented'),
-        updateRelease: () => Promise.reject('Not implemented'),
-        finalizeRelease: () => Promise.reject('Not implemented'),
-        releaseCandidatePages: async function* () {
-          throw new Error('Not implemented');
-        },
-        listReleaseAssets: listReleaseAssetsSpy,
-        deleteReleaseAsset: () => Promise.reject('Not implemented'),
-        deleteRelease: () => Promise.reject('Not implemented'),
-        updateReleaseAsset: () => Promise.reject('Not implemented'),
-        uploadReleaseAsset: () =>
-          Promise.reject({
-            status: 404,
-            message:
-              'Not Found - https://docs.github.com/rest/releases/assets#update-a-release-asset',
-            request: {
-              url: 'https://uploads.github.com/repos/owner/repo/releases/1/assets?name=.config',
-            },
-          }),
-      };
-
-      try {
-        const result = await upload(
-          config,
-          releaser,
-          'https://uploads.github.com/repos/owner/repo/releases/1/assets',
-          dotfilePath,
-          [],
-          1,
-        );
-
-        expect(listReleaseAssetsSpy.mock.calls[0][0]).toEqual({
-          owner: 'owner',
-          repo: 'repo',
-          release_id: 1,
-        });
-        expect(result).toEqual({
-          id: 2,
-          name: 'default.config',
-          label: '.config',
-        });
-      } finally {
-        rmSync(tempDir, { recursive: true, force: true });
-      }
-    });
-
-    it('polls for a matching asset after update-a-release-asset 404 before failing', async () => {
-      vi.useFakeTimers();
-      const tempDir = mkdtempSync(join(tmpdir(), 'gh-release-dotfile-'));
-      const dotfilePath = join(tempDir, '.config');
-      writeFileSync(dotfilePath, 'config');
-
-      const listReleaseAssetsSpy = vi
-        .fn()
-        .mockResolvedValueOnce([])
-        .mockResolvedValueOnce([
-          {
-            id: 2,
-            name: 'default.config',
-            label: '.config',
-          },
-        ]);
-      const releaser: Releaser = {
-        getRelease: unexpected('getRelease'),
-        getReleaseByTag: () => Promise.reject('Not implemented'),
-        createRelease: () => Promise.reject('Not implemented'),
-        updateRelease: () => Promise.reject('Not implemented'),
-        finalizeRelease: () => Promise.reject('Not implemented'),
-        releaseCandidatePages: async function* () {
-          throw new Error('Not implemented');
-        },
-        listReleaseAssets: listReleaseAssetsSpy,
-        deleteReleaseAsset: () => Promise.reject('Not implemented'),
-        deleteRelease: () => Promise.reject('Not implemented'),
-        updateReleaseAsset: () => Promise.reject('Not implemented'),
-        uploadReleaseAsset: () =>
-          Promise.reject({
-            status: 404,
-            message:
-              'Not Found - https://docs.github.com/rest/releases/assets#update-a-release-asset',
-          }),
-      };
-
-      try {
-        const resultPromise = upload(
-          config,
-          releaser,
-          'https://uploads.github.com/repos/owner/repo/releases/1/assets',
-          dotfilePath,
-          [],
-          1,
-        );
-
-        await vi.waitFor(() => expect(listReleaseAssetsSpy).toHaveBeenCalledTimes(1));
-        await vi.advanceTimersByTimeAsync(1000);
-
-        const result = await resultPromise;
-
-        expect(listReleaseAssetsSpy).toHaveBeenCalledTimes(2);
-        expect(result).toEqual({
-          id: 2,
-          name: 'default.config',
-          label: '.config',
-        });
-      } finally {
-        rmSync(tempDir, { recursive: true, force: true });
-      }
+    it('does not substitute a different asset ID returned by a label PATCH', async () => {
+      const receipt = { id: 1, name: 'normalized.txt' };
+      const releaser = createReleaser({
+        uploadReleaseAsset: vi.fn().mockResolvedValue({ status: 201, data: receipt }),
+        updateReleaseAsset: vi.fn().mockResolvedValue({ data: { ...receipt, id: 2 } }),
+      });
+      const result = await upload(
+        config,
+        releaser,
+        'https://uploads.example.test/assets',
+        '__tests__/release.txt',
+        [],
+        1,
+      );
+      expect(result?.id).toBe(1);
     });
 
     it('matches an existing asset by label when overwriting a dotfile', async () => {

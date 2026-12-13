@@ -269,6 +269,9 @@ failed upload can still leave it missing. Parallel uploads stop scheduling new
 files on failure and wait for active uploads to finish. Inspect the release
 before rerunning a failed publish; the server may have accepted a write even
 when the runner did not receive a response.
+A failed upload is not treated as successful just because an asset with the
+same name is visible. Label restoration is best effort and only updates the
+asset ID returned by the upload.
 
 💡 Draft status is handled separately during finalization. If the action reuses an
 existing draft release, set `draft: true` to keep it draft; if `draft` is omitted,

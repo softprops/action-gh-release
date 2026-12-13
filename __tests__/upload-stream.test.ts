@@ -462,20 +462,34 @@ describe('release asset upload transport', () => {
     }
   });
 
-  it('rejects an upload 404 when the refreshed release has no assets', async () => {
+  it('rejects a replacement POST 404 even if the deleted ID is still listed', async () => {
     const fixture = fixtures[0];
     const { server, uploadUrl, receipts } = await startUploadServer(() => 404);
     const releaser = new GitHubReleaser(getOctokit(config.github_token));
-    const list = vi.spyOn(releaser, 'listReleaseAssets').mockResolvedValue([]);
+    const previous = {
+      id: 9,
+      name: fixture.name,
+      size: fixture.size,
+      digest: `sha256:${'0'.repeat(64)}`,
+    };
+    const list = vi.spyOn(releaser, 'listReleaseAssets').mockResolvedValue([previous]);
     const remove = vi.spyOn(releaser, 'deleteReleaseAsset').mockResolvedValue(undefined);
 
     try {
-      await expect(upload(config, releaser, uploadUrl, fixture.path, [], 1)).rejects.toMatchObject({
+      await expect(
+        upload(config, releaser, uploadUrl, fixture.path, [previous], 1),
+      ).rejects.toMatchObject({
         status: 404,
       });
-      expect(list.mock.calls[0][0]).toEqual({ owner: 'owner', repo: 'repo', release_id: 1 });
+      expect(list).not.toHaveBeenCalled();
       expect(receipts.map(({ method }) => method)).toEqual(['POST']);
-      expect(remove).not.toHaveBeenCalled();
+      expect(remove).toHaveBeenCalledExactlyOnceWith({
+        owner: 'owner',
+        repo: 'repo',
+        release_id: 1,
+        asset_id: 9,
+      });
+      await expectLastFileHandleClosed();
     } finally {
       await closeServer(server);
     }
