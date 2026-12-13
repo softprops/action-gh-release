@@ -3,7 +3,8 @@ import { mkdir, mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { GitHubReleaser, upload } from '../src/github';
+import { GitHubReleaser } from '../src/github';
+import { upload } from '../src/assets';
 import type { Config } from '../src/util';
 
 const config: Config = {

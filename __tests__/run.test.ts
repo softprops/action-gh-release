@@ -1,7 +1,7 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { Config } from '../src/util';
 import type { Release } from '../src/github';
-import type * as GitHub from '../src/github';
+import type * as Assets from '../src/assets';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -29,11 +29,14 @@ vi.mock('@actions/core', () => ({
 
 vi.mock('@actions/github', () => ({ getOctokit: mocks.getOctokit }));
 
-vi.mock('../src/github', async (importOriginal) => ({
-  ...(await importOriginal<typeof GitHub>()),
+vi.mock('../src/github', () => ({
   GitHubReleaser: mocks.GitHubReleaser,
   release: mocks.release,
   finalizeRelease: mocks.finalizeRelease,
+}));
+
+vi.mock('../src/assets', async (importOriginal) => ({
+  ...(await importOriginal<typeof Assets>()),
   upload: mocks.upload,
 }));
 
@@ -606,7 +609,7 @@ describe('run', () => {
   );
 
   it('does not refresh or report a same-run asset deliberately replaced after a conflict', async () => {
-    const { upload } = await vi.importActual<typeof GitHub>('../src/github');
+    const { upload } = await vi.importActual<typeof Assets>('../src/assets');
     const original = { id: 7, name: 'bar.txt' };
     const replacement = { id: 9, name: 'bar.txt' };
     const releaser = {
