@@ -135,6 +135,16 @@ type ReleaseMutationParams = {
   previous_tag_name?: string;
 };
 
+class ReleaseNotesError extends Error {
+  readonly status: number | undefined;
+
+  constructor(tag: string, cause: unknown) {
+    super(`Failed to generate release notes for ${tag}: ${errorMessage(cause)}`, { cause });
+    this.name = 'ReleaseNotesError';
+    this.status = getErrorStatus(cause);
+  }
+}
+
 class ReleaseCreationError extends Error {
   readonly status = 404;
 
@@ -170,6 +180,12 @@ const releaseCreation404Message = (
 };
 
 export interface Releaser {
+  getRelease(params: {
+    owner: string;
+    repo: string;
+    release_id: number;
+  }): Promise<{ data: Release }>;
+
   getReleaseByTag(params: { owner: string; repo: string; tag: string }): Promise<{ data: Release }>;
 
   createRelease(params: ReleaseMutationParams): Promise<{ data: Release }>;
@@ -191,6 +207,7 @@ export interface Releaser {
     owner: string;
     repo: string;
     tag: string;
+    requireReadableMatches?: boolean;
   }): AsyncIterable<{ data: Release[] }>;
 
   listReleaseAssets(params: {
@@ -231,6 +248,14 @@ export class GitHubReleaser implements Releaser {
     this.github = github;
   }
 
+  getRelease(params: {
+    owner: string;
+    repo: string;
+    release_id: number;
+  }): Promise<{ data: Release }> {
+    return this.github.rest.repos.getRelease(params);
+  }
+
   getReleaseByTag(params: {
     owner: string;
     repo: string;
@@ -245,7 +270,11 @@ export class GitHubReleaser implements Releaser {
       body: string;
     };
   }> {
-    return await this.github.rest.repos.generateReleaseNotes(params);
+    try {
+      return await this.github.rest.repos.generateReleaseNotes(params);
+    } catch (error) {
+      throw new ReleaseNotesError(params.tag_name, error);
+    }
   }
 
   private async prepareReleaseMutation<T extends ReleaseMutationParams>(
@@ -322,10 +351,12 @@ export class GitHubReleaser implements Releaser {
     owner,
     repo,
     tag,
+    requireReadableMatches,
   }: {
     owner: string;
     repo: string;
     tag: string;
+    requireReadableMatches?: boolean;
   }): AsyncIterable<{ data: Release[] }> {
     let cursor: string | null = null;
     do {
@@ -356,7 +387,7 @@ export class GitHubReleaser implements Releaser {
         if (node?.tagName !== tag) continue;
         if (node.databaseId === null) throw new Error(`Missing release ID for tag ${tag}`);
         try {
-          const { data } = await this.github.rest.repos.getRelease({
+          const { data } = await this.getRelease({
             owner,
             repo,
             release_id: node.databaseId,
@@ -364,7 +395,7 @@ export class GitHubReleaser implements Releaser {
           matches.push(data);
         } catch (error) {
           // Another job may have removed this draft since the metadata page was read.
-          if (getErrorStatus(error) !== 404) throw error;
+          if (requireReadableMatches || getErrorStatus(error) !== 404) throw error;
         }
       }
       yield { data: matches };
@@ -872,13 +903,25 @@ const releaseAttempt = async (
       created: false,
     };
   } catch (error) {
-    if (error instanceof ReleaseCreationError) {
-      throw error;
-    }
+    if (error instanceof ReleaseNotesError) throw error;
     if (getErrorStatus(error) !== 404) {
       console.log(`⚠️ Unexpected error updating GitHub release for tag ${tag}: ${error}`);
       throw error;
     }
+
+    // A PATCH 404 can also mean a rejected write. Check the original ID
+    // (even for older drafts), then look for a concurrent replacement.
+    let original;
+    try {
+      original = await releaser.getRelease({ owner, repo, release_id: _release.id });
+    } catch (lookupError) {
+      if (getErrorStatus(lookupError) !== 404) throw lookupError;
+    }
+    if (original || (await findTagFromReleases(releaser, owner, repo, tag, 0))) throw error;
+    const matches = await recentReleasesByTag(releaser, owner, repo, tag, {
+      requireReadableMatches: true,
+    });
+    if (matches.length) throw error;
 
     return await createRelease(
       tag,
@@ -1043,11 +1086,12 @@ async function recentReleasesByTag(
   owner: string,
   repo: string,
   tag: string,
+  options?: { requireReadableMatches: boolean },
 ): Promise<Release[]> {
   const matches: Release[] = [];
   let pages = 0;
 
-  for await (const page of releaser.releaseCandidatePages({ owner, repo, tag })) {
+  for await (const page of releaser.releaseCandidatePages({ owner, repo, tag, ...options })) {
     matches.push(...page.data.filter((release) => release.tag_name === tag));
     pages += 1;
 
@@ -1224,6 +1268,7 @@ async function createRelease(
       created: canonicalRelease.id === createdRelease.data.id,
     };
   } catch (error: unknown) {
+    if (error instanceof ReleaseNotesError) throw error;
     const errorStatus = getErrorStatus(error);
     if (errorStatus === 422 && hasValidationErrorCode(error, 'already_exists')) {
       console.log('⚠️ Release already exists (race condition detected).');
