@@ -4,6 +4,8 @@ import { env } from 'process';
 import { GitHubReleaser, release, finalizeRelease, upload, listReleaseAssets } from './github';
 import { errorMessage, isTag, parseConfig, paths, unmatchedPatterns, uploadUrl } from './util';
 
+const MAX_CONCURRENT_UPLOADS = 8;
+
 export async function run(): Promise<void> {
   try {
     const config = parseConfig(env);
@@ -39,7 +41,7 @@ export async function run(): Promise<void> {
     const releaseResult = await release(config, releaser);
     let rel = releaseResult.release;
     const releaseWasCreated = releaseResult.created;
-    let uploadedAssetIds: Set<number> = new Set();
+    const uploadedAssetIds = new Set<number>();
     if (config.input_files && config.input_files.length > 0) {
       const files = paths(config.input_files, config.input_working_directory);
       if (files.length === 0) {
@@ -49,31 +51,25 @@ export async function run(): Promise<void> {
           console.warn(`🤔 ${config.input_files} does not include a valid file.`);
         }
       }
-      const currentAssets = rel.assets;
-
-      const uploadFile = async (path: string) => {
-        const json = await upload(
-          config,
-          releaser,
-          uploadUrl(rel.upload_url),
-          path,
-          currentAssets,
-          rel.id,
-        );
-        return json ? (json.id as number) : undefined;
+      const url = uploadUrl(rel.upload_url);
+      const limit = config.input_preserve_order ? 1 : MAX_CONCURRENT_UPLOADS;
+      let next = 0;
+      let failure: { error: unknown } | undefined;
+      const worker = async () => {
+        try {
+          while (!failure && next < files.length) {
+            const path = files[next++];
+            const asset = await upload(config, releaser, url, path, rel.assets, rel.id);
+            if (asset?.id !== undefined) uploadedAssetIds.add(asset.id);
+          }
+        } catch (error) {
+          // Stop claiming files, but drain active uploads even if the first rejection was undefined.
+          failure ??= { error };
+        }
       };
 
-      let results: (number | undefined)[];
-      if (!config.input_preserve_order) {
-        results = await Promise.all(files.map(uploadFile));
-      } else {
-        results = [];
-        for (const path of files) {
-          results.push(await uploadFile(path));
-        }
-      }
-
-      uploadedAssetIds = new Set(results.filter((id): id is number => id !== undefined));
+      await Promise.all(Array.from({ length: Math.min(limit, files.length) }, worker));
+      if (failure) throw failure.error;
     }
 
     console.log('Finalizing release...');
