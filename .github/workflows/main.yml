@@ -2,12 +2,17 @@ name: main
 
 on:
   push:
+    branches: [master]
+    tags: ["**"]
   pull_request:
+
+# Keep each push independent, including pending runs for the same ref.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
 
 jobs:
   build:
@@ -27,49 +32,15 @@ jobs:
       - name: Build
         run: npm run build
       - name: Check dist freshness
-        id: dist_freshness
-        continue-on-error: true
         run: |
-          git diff --exit-code --stat -- dist/index.js \
-          || (echo "##[error] found changed dist/index.js after build. please run 'npm run build' and commit the updated bundle" \
-              && exit 1)
-      - name: Comment on stale dist bundle
-        if: github.event_name == 'pull_request' && steps.dist_freshness.outcome == 'failure'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          marker='<!-- dist-freshness-check -->'
-          diff_stat="$(git diff --stat -- dist/index.js)"
-          body=$(cat <<EOF
-          $marker
-          \`dist/index.js\` changed after \`npm run build\`.
-
-          Please run \`npm run build\` and commit the regenerated bundle.
-
-          \`\`\`text
-          $diff_stat
-          \`\`\`
-          EOF
-          )
-
-          existing_id="$(
-            gh api "repos/$GH_REPO/issues/$PR_NUMBER/comments" \
-              --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | contains("<!-- dist-freshness-check -->"))) | .id' \
-              | tail -n 1
-          )"
-
-          if [ -n "$existing_id" ]; then
-            gh api --method PATCH "repos/$GH_REPO/issues/comments/$existing_id" -f body="$body" >/dev/null
-          else
-            gh api --method POST "repos/$GH_REPO/issues/$PR_NUMBER/comments" -f body="$body" >/dev/null
+          if ! git ls-files --error-unmatch -- dist/index.js > /dev/null ||
+             ! git diff --exit-code --stat HEAD -- dist/index.js; then
+            message="Run \`npm run build\` and commit the regenerated \`dist/index.js\`."
+            echo "::error file=dist/index.js::Bundle missing or out of date. $message"
+            echo "### Bundle missing or out of date" >> "$GITHUB_STEP_SUMMARY"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
           fi
-      - name: Fail on stale dist bundle
-        if: steps.dist_freshness.outcome == 'failure'
-        run: |
-          echo "##[error] found changed dist/index.js after build. please run 'npm run build' and commit the updated bundle"
-          exit 1
       - name: Test
         run: npm run test
       - name: Format
