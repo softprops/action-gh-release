@@ -99,6 +99,7 @@ export async function run(): Promise<void> {
     setOutput('created', String(releaseWasCreated && rel.id === releaseResult.release.id));
     setOutput('tag_name', rel.tag_name);
     setOutput('upload_url', rel.upload_url);
+    setOutput('body', rel.body ?? '');
   } catch (error: unknown) {
     setFailed(errorMessage(error));
   }

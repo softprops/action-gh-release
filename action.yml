@@ -76,6 +76,8 @@ outputs:
     description: "Tag name returned by the API for the final release."
   upload_url:
     description: "URL for uploading assets to the release"
+  body:
+    description: "Final release body returned by the API, or an empty string if absent. Notes may be truncated. Pass untrusted text via env, not directly into shell scripts; runner size limits apply."
   assets:
     description: "JSON array containing information about each uploaded asset, in the format given [here](https://docs.github.com/en/rest/reference/repos#upload-a-release-asset--code-samples) (minus the `uploader` field)"
 runs:

@@ -293,12 +293,33 @@ The following outputs can be accessed via `${{ steps.<step-id>.outputs }}` from 
 | `created`    | String | `true` if this step created the final release, including a new draft or prerelease. `false` if it reused a release, even when publishing an existing draft. |
 | `tag_name`   | String | Tag name returned by the API for the final release. |
 | `upload_url` | String | URL for uploading assets to the release                                                                                                                                                   |
+| `body`       | String | Final release body returned by the API, or an empty string if the body is null or absent. |
 | `assets`     | String | JSON array containing information about each updated (newly uploaded or overwritten) asset, in the format given [here](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) (minus the `uploader` field) |
 
 To run a later step only when the `release` step created a release, use
 `if: steps.release.outputs.created == 'true'`. This checks creation, not publication.
 
 As an example, you can use `${{ fromJSON(steps.<step-id>.outputs.assets)[0].browser_download_url }}` to get the download URL of the first asset.
+
+`body` includes generated, appended, or existing notes as returned by the release API.
+It reflects any truncation before publication, so it may differ from the original input.
+
+Treat release notes as untrusted text. Pass them through `env` and quote the variable
+rather than inserting an expression directly into a shell script:
+
+```yaml
+# After a release step with id: release that declares the body output:
+- name: Save release notes
+  shell: bash
+  env:
+    RELEASE_BODY: ${{ steps.release.outputs.body }}
+  run: printf '%s' "$RELEASE_BODY" > release-notes.md
+```
+
+Large bodies can exceed the runner's environment variable limits. For large notes,
+fetch the release by `id` and write its body directly to a file instead. If you promote
+step outputs to job outputs, GitHub Actions limits them to 1 MB per job and 50 MB
+per workflow run, estimated using UTF-16.
 
 #### environment variables
 

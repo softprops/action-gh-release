@@ -517,6 +517,30 @@ describe('run', () => {
     expect(mocks.setOutput).toHaveBeenCalledWith('upload_url', finalizedRelease.upload_url);
   });
 
+  it.each([
+    ['generated', { input_generate_release_notes: true }, '## Changes\n\n* Fix 🚀\r\n'],
+    ['explicit', { input_body: 'local' }, '  API text\n第二行\n'],
+    ['appended', { input_append_body: true, input_body: 'new' }, 'old\n\nnew'],
+    ['reused', {}, 'existing release notes'],
+    ['truncated', { input_body: 'x'.repeat(125001) }, 'x'.repeat(125000)],
+    ['empty', { input_body: 'local' }, ''],
+    ['null', { input_body: 'local' }, null],
+    ['missing', { input_generate_release_notes: true }, undefined],
+  ] as const)('outputs the final release body for %s notes', async (kind, inputs, body) => {
+    config = { ...config, ...inputs };
+    const final = { ...finalizedRelease, body };
+    const created = kind !== 'reused' && kind !== 'appended';
+    mocks.release.mockResolvedValue({
+      release: created ? { ...initialRelease, body: 'before publication' } : final,
+      created,
+    });
+    mocks.finalizeRelease.mockResolvedValue(final);
+
+    await run();
+
+    expect(mocks.setOutput).toHaveBeenCalledWith('body', body ?? '');
+  });
+
   it('outputs an empty asset list and skips refresh when no upload returns an ID', async () => {
     config = { ...config, input_files: ['skipped.zip'] };
     mocks.paths.mockReturnValue(['skipped.zip']);
