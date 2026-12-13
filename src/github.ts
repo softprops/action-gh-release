@@ -124,7 +124,6 @@ type ReleaseMutationParams = {
   owner: string;
   repo: string;
   tag_name: string;
-  name: string;
   body: string | undefined;
   draft: boolean | undefined;
   prerelease: boolean | undefined;
@@ -145,6 +144,8 @@ class ReleaseNotesError extends Error {
   }
 }
 
+type CreateReleaseParams = ReleaseMutationParams & { name: string };
+type UpdateReleaseParams = ReleaseMutationParams & { release_id: number; name?: string };
 class ReleaseCreationError extends Error {
   readonly status = 404;
 
@@ -188,12 +189,9 @@ export interface Releaser {
 
   getReleaseByTag(params: { owner: string; repo: string; tag: string }): Promise<{ data: Release }>;
 
-  createRelease(params: ReleaseMutationParams): Promise<{ data: Release }>;
+  createRelease(params: CreateReleaseParams): Promise<{ data: Release }>;
 
-  updateRelease(
-    params: ReleaseMutationParams & { release_id: number },
-    existingTarget: string,
-  ): Promise<{ data: Release }>;
+  updateRelease(params: UpdateReleaseParams, existingTarget: string): Promise<{ data: Release }>;
 
   finalizeRelease(params: {
     owner: string;
@@ -315,12 +313,12 @@ export class GitHubReleaser implements Releaser {
     return input.substring(0, githubNotesMaxCharLength - 1);
   }
 
-  async createRelease(params: ReleaseMutationParams): Promise<{ data: Release }> {
+  async createRelease(params: CreateReleaseParams): Promise<{ data: Release }> {
     return this.github.rest.repos.createRelease(await this.prepareReleaseMutation(params));
   }
 
   async updateRelease(
-    params: ReleaseMutationParams & { release_id: number },
+    params: UpdateReleaseParams,
     existingTarget: string,
   ): Promise<{ data: Release }> {
     const update = await this.prepareReleaseMutation(params);
@@ -848,7 +846,7 @@ const releaseAttempt = async (
     }
 
     const tag_name = tag;
-    const name = config.input_name || existingRelease.name || tag;
+    const name = config.input_name || undefined;
     const workflowBody = releaseBody(config) || '';
     const existingReleaseBody = existingRelease.body || '';
     let body: string;
@@ -868,7 +866,7 @@ const releaseAttempt = async (
 
     if (
       tag_name === existingRelease.tag_name &&
-      (!config.input_name || name === existingRelease.name) &&
+      (!name || name === existingRelease.name) &&
       body === existingReleaseBody &&
       target_commitish === existingRelease.target_commitish &&
       prerelease === existingRelease.prerelease &&
