@@ -4,7 +4,7 @@ description: "Github Action for creating Github Releases"
 author: "softprops"
 inputs:
   body:
-    description: "Note-worthy description of changes in release"
+    description: "Release description. Combined notes longer than 125,000 Unicode code points are truncated with a warning."
     required: false
   body_path:
     description: "Path to load note-worthy description of changes in release from"
