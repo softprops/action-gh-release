@@ -1556,20 +1556,13 @@ describe('github', () => {
           input_generate_release_notes: true,
           input_previous_tag: 'v0.9.0',
         },
-        {
+        createReleaser({
           getReleaseByTag: () => Promise.reject({ status: 404 }),
           createRelease: createReleaseSpy,
-          updateRelease: () => Promise.reject('Not implemented'),
-          finalizeRelease: () => Promise.reject('Not implemented'),
           releaseCandidatePages: async function* () {
             yield { data: [] };
           },
-          listReleaseAssets: () => Promise.reject('Not implemented'),
-          deleteReleaseAsset: () => Promise.reject('Not implemented'),
-          deleteRelease: () => Promise.reject('Not implemented'),
-          updateReleaseAsset: () => Promise.reject('Not implemented'),
-          uploadReleaseAsset: () => Promise.reject('Not implemented'),
-        },
+        }),
         1,
       );
 
@@ -1666,20 +1659,10 @@ describe('github', () => {
             input_append_body: append,
             input_previous_tag: 'v0.9.0',
           },
-          {
+          createReleaser({
             getReleaseByTag: () => Promise.resolve({ data: existingRelease }),
-            createRelease: () => Promise.reject('Not implemented'),
             updateRelease: updateReleaseSpy,
-            finalizeRelease: () => Promise.reject('Not implemented'),
-            releaseCandidatePages: async function* () {
-              yield { data: [existingRelease] };
-            },
-            listReleaseAssets: () => Promise.reject('Not implemented'),
-            deleteReleaseAsset: () => Promise.reject('Not implemented'),
-            deleteRelease: () => Promise.reject('Not implemented'),
-            updateReleaseAsset: () => Promise.reject('Not implemented'),
-            uploadReleaseAsset: () => Promise.reject('Not implemented'),
-          },
+          }),
           1,
         );
 
@@ -2309,20 +2292,10 @@ describe('github', () => {
           ...config,
           input_tag_name: 'refs/tags/v1.0.0',
         },
-        {
+        createReleaser({
           getReleaseByTag: getReleaseByTagSpy,
-          createRelease: () => Promise.reject('Not implemented'),
           updateRelease: updateReleaseSpy,
-          finalizeRelease: () => Promise.reject('Not implemented'),
-          releaseCandidatePages: async function* () {
-            yield { data: [existingRelease] };
-          },
-          listReleaseAssets: () => Promise.reject('Not implemented'),
-          deleteReleaseAsset: () => Promise.reject('Not implemented'),
-          deleteRelease: () => Promise.reject('Not implemented'),
-          updateReleaseAsset: () => Promise.reject('Not implemented'),
-          uploadReleaseAsset: () => Promise.reject('Not implemented'),
-        },
+        }),
         1,
       );
 
