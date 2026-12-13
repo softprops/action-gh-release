@@ -3,6 +3,7 @@ import { open, type FileHandle } from 'fs/promises';
 import { lookup } from 'mime-types';
 import { basename } from 'path';
 import { inspect } from 'node:util';
+import { planCreation, planUpdate } from './metadata';
 import { alignAssetName, Config, errorMessage, isTag, normalizeTagName, releaseBody } from './util';
 
 type GitHub = InstanceType<typeof GitHub>;
@@ -846,12 +847,8 @@ const releaseAttempt = async (
     normalizeTagName(config.input_tag_name) ||
     (isTag(config.github_ref) ? config.github_ref.replace('refs/tags/', '') : '');
 
-  const discussion_category_name = config.input_discussion_category_name;
-  const generate_release_notes = config.input_generate_release_notes;
-  const previous_tag_name = config.input_previous_tag;
-
-  if (generate_release_notes && previous_tag_name) {
-    console.log(`📝 Generating release notes using previous tag ${previous_tag_name}`);
+  if (config.input_generate_release_notes && config.input_previous_tag) {
+    console.log(`📝 Generating release notes using previous tag ${config.input_previous_tag}`);
   }
   let _release: Release | undefined;
   try {
@@ -869,86 +866,26 @@ const releaseAttempt = async (
   }
 
   if (_release === undefined) {
-    return await createRelease(
-      tag,
-      config,
-      releaser,
-      owner,
-      repo,
-      discussion_category_name,
-      generate_release_notes,
-      maxRetries,
-      previous_tag_name,
-    );
+    return createRelease(tag, config, releaser, owner, repo, maxRetries);
   }
 
   try {
     const existingRelease = _release;
     console.log(`Found release ${existingRelease.name} (with id=${existingRelease.id})`);
 
-    const release_id = existingRelease.id;
-    let target_commitish: string;
-    if (
-      config.input_target_commitish &&
-      config.input_target_commitish !== existingRelease.target_commitish
-    ) {
-      console.log(
-        `Updating commit from "${existingRelease.target_commitish}" to "${config.input_target_commitish}"`,
-      );
-      target_commitish = config.input_target_commitish;
-    } else {
-      target_commitish = existingRelease.target_commitish;
-    }
-
-    const tag_name = tag;
-    const name = config.input_name || undefined;
-    const workflowBody = releaseBody(config) || '';
-    const existingReleaseBody = existingRelease.body || '';
-    let body: string;
-    if (config.input_append_body && workflowBody && existingReleaseBody) {
-      body = existingReleaseBody + '\n' + workflowBody;
-    } else if (generate_release_notes && !config.input_append_body) {
-      // The generated block is added later; do not use the old block as its prefix.
-      body = workflowBody;
-    } else {
-      body = workflowBody || existingReleaseBody;
-    }
-
-    const prerelease =
-      config.input_prerelease !== undefined ? config.input_prerelease : existingRelease.prerelease;
-
-    const make_latest = config.input_make_latest;
-
-    if (
-      tag_name === existingRelease.tag_name &&
-      (!name || name === existingRelease.name) &&
-      body === existingReleaseBody &&
-      target_commitish === existingRelease.target_commitish &&
-      prerelease === existingRelease.prerelease &&
-      !generate_release_notes &&
-      make_latest === undefined &&
-      !discussion_category_name
-    ) {
+    const update = planUpdate(config, tag, releaseBody(config), existingRelease);
+    if (!update) {
       console.log(`Release ${tag} metadata is unchanged; skipping the release update`);
       return { release: existingRelease, created: false };
     }
 
+    if (update.target_commitish !== existingRelease.target_commitish) {
+      console.log(
+        `Updating commit from "${existingRelease.target_commitish}" to "${update.target_commitish}"`,
+      );
+    }
     const release = await releaser.updateRelease(
-      {
-        owner,
-        repo,
-        release_id,
-        tag_name,
-        target_commitish,
-        name,
-        body,
-        draft: existingRelease.draft,
-        prerelease,
-        discussion_category_name,
-        generate_release_notes,
-        make_latest,
-        previous_tag_name,
-      },
+      { owner, repo, release_id: existingRelease.id, ...update },
       existingRelease.target_commitish,
     );
     return {
@@ -976,17 +913,7 @@ const releaseAttempt = async (
     });
     if (matches.length) throw error;
 
-    return await createRelease(
-      tag,
-      config,
-      releaser,
-      owner,
-      repo,
-      discussion_category_name,
-      generate_release_notes,
-      maxRetries,
-      previous_tag_name,
-    );
+    return createRelease(tag, config, releaser, owner, repo, maxRetries);
   }
 };
 
@@ -1301,38 +1228,27 @@ async function createRelease(
   releaser: Releaser,
   owner: string,
   repo: string,
-  discussion_category_name: string | undefined,
-  generate_release_notes: boolean | undefined,
   maxRetries: number,
-  previous_tag_name: string | undefined,
 ): Promise<ReleaseResult | RetryFailure> {
-  const tag_name = tag;
-  const name = config.input_name || tag;
-  const body = releaseBody(config);
-  const prerelease = config.input_prerelease;
-  const draft = prerelease === true ? config.input_draft === true : true;
-  const target_commitish = config.input_target_commitish;
-  const make_latest = config.input_make_latest;
+  const creation = planCreation(config, tag, releaseBody(config));
+  const {
+    tag_name,
+    target_commitish,
+    discussion_category_name,
+    name,
+    body,
+    draft,
+    prerelease,
+    generate_release_notes,
+    make_latest,
+  } = creation;
   let commitMessage: string = '';
   if (target_commitish) {
     commitMessage = ` using commit "${target_commitish}"`;
   }
   console.log(`👩‍🏭 Creating new GitHub release for tag ${tag_name}${commitMessage}...`);
   try {
-    const createdRelease = await releaser.createRelease({
-      owner,
-      repo,
-      tag_name,
-      name,
-      body,
-      draft,
-      prerelease,
-      target_commitish,
-      discussion_category_name,
-      generate_release_notes,
-      make_latest,
-      previous_tag_name,
-    });
+    const createdRelease = await releaser.createRelease({ owner, repo, ...creation });
     const canonicalRelease = await canonicalizeCreatedRelease(
       releaser,
       owner,
