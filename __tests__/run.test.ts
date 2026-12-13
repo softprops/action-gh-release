@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { Config } from '../src/util';
 import type { Release } from '../src/github';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -85,13 +86,7 @@ const finalizedRelease: Release = {
   draft: false,
 };
 
-const deferred = <T>() => {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((resolvePromise) => {
-    resolve = resolvePromise;
-  });
-  return { promise, resolve };
-};
+const deferred = <T>() => Promise.withResolvers<T>();
 
 describe('run', () => {
   let config: Config;
@@ -231,6 +226,72 @@ describe('run', () => {
     first.resolve({ id: 1 });
     second.resolve({ id: 2 });
     await result;
+  });
+
+  it('bounds active uploads and refills a free slot without waiting for a batch', async () => {
+    const files = Array.from({ length: 33 }, (_, i) => `${i}.zip`);
+    config = { ...config, input_files: files };
+    mocks.paths.mockReturnValue(files);
+    const pending = files.map(() => deferred<{ id: number } | null>());
+    let started = 0;
+    mocks.upload.mockImplementation(() => pending[started++].promise);
+    mocks.listReleaseAssets.mockResolvedValue([{ id: 7 }, { id: 1 }, { id: 9 }]);
+
+    const result = run();
+    await nextTurn();
+    const limit = started;
+    expect(limit).toBeGreaterThan(1);
+    expect(limit).toBeLessThanOrEqual(16);
+
+    pending[1].resolve({ id: 9 });
+    await nextTurn();
+    expect(started).toBe(limit + 1);
+    expect(mocks.finalizeRelease).not.toHaveBeenCalled();
+
+    for (let i = 2; i < pending.length; i++) pending[i].resolve(null);
+    await nextTurn();
+    expect(mocks.upload.mock.calls.map((call) => call[3])).toEqual(files);
+    expect(mocks.finalizeRelease).not.toHaveBeenCalled();
+
+    pending[0].resolve({ id: 7 });
+    await result;
+    expect(mocks.finalizeRelease).toHaveBeenCalledOnce();
+    expect(mocks.setOutput).toHaveBeenCalledWith('assets', [{ id: 7 }, { id: 9 }]);
+  });
+
+  it.each([
+    [new Error('first failure'), 'first failure'],
+    [undefined, 'Unknown error'],
+  ])('stops scheduling, drains and reports the first rejection: %s', async (reason, message) => {
+    const files = Array.from({ length: 33 }, (_, i) => `${i}.zip`);
+    config = { ...config, input_files: files };
+    mocks.paths.mockReturnValue(files);
+    const first = deferred<never>();
+    const success = deferred<{ id: number }>();
+    const remaining = deferred<never>();
+    mocks.upload
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(success.promise)
+      .mockReturnValue(remaining.promise);
+
+    const result = run();
+    await nextTurn();
+    const started = mocks.upload.mock.calls.length;
+    expect(started).toBeLessThan(files.length);
+
+    first.reject(reason);
+    await nextTurn();
+    success.resolve({ id: 7 });
+    await nextTurn();
+    expect(mocks.upload).toHaveBeenCalledTimes(started);
+    expect(mocks.setFailed).not.toHaveBeenCalled();
+
+    remaining.reject(new Error('later failure'));
+    await result;
+    expect(mocks.setFailed).toHaveBeenCalledExactlyOnceWith(message);
+    expect(mocks.finalizeRelease).not.toHaveBeenCalled();
+    expect(mocks.listReleaseAssets).not.toHaveBeenCalled();
+    expect(mocks.setOutput).not.toHaveBeenCalled();
   });
 
   it('waits for each upload when preserve_order is enabled', async () => {
