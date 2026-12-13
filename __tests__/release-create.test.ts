@@ -25,10 +25,20 @@ describe('release creation transport', () => {
   let baseUrl: string;
   const requests: CapturedRequest[] = [];
   const releases = new Map<string, Release>();
+  const routes: string[] = [];
 
   beforeAll(async () => {
     server = createServer(async (request, response) => {
       const url = new URL(request.url || '/', 'http://127.0.0.1');
+      routes.push(`${request.method} ${url.pathname}`);
+      if (
+        request.method === 'POST' &&
+        url.pathname === '/repos/owner/remote/releases/generate-notes'
+      ) {
+        response.writeHead(404, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ message: 'Previous tag not found' }));
+        return;
+      }
       const tagMatch = url.pathname.match(/^\/repos\/owner\/remote\/releases\/tags\/(.+)$/);
       if (request.method === 'GET' && tagMatch) {
         const release = releases.get(decodeURIComponent(tagMatch[1]));
@@ -111,6 +121,43 @@ describe('release creation transport', () => {
   afterAll(async () => {
     await closeServer(server);
   });
+
+  it.each([true, false])(
+    'stops before PATCH or creation when generating notes returns 404 (existing: %s)',
+    async (existing) => {
+      const tag = existing ? 'existing-notes' : 'new-notes';
+      if (existing) {
+        releases.set(tag, {
+          id: 101,
+          tag_name: tag,
+          name: tag,
+          target_commitish: 'main',
+          draft: false,
+          prerelease: false,
+          upload_url: `${baseUrl}/uploads/101`,
+          html_url: `${baseUrl}/releases/101`,
+          assets: [],
+        });
+      }
+      const config = parseConfig({
+        GITHUB_REPOSITORY: 'owner/remote',
+        INPUT_TAG_NAME: tag,
+        INPUT_GENERATE_RELEASE_NOTES: 'true',
+        INPUT_PREVIOUS_TAG: 'missing',
+      });
+      const releaser = new GitHubReleaser(getOctokit('not-a-real-token', { baseUrl }));
+      const start = routes.length;
+      await expect(release(config, releaser, 1)).rejects.toMatchObject({
+        message: expect.stringMatching(/generat.*release notes.*Previous tag not found/i),
+        cause: { status: 404 },
+      });
+      expect(routes.slice(start)).toEqual([
+        `GET /repos/owner/remote/releases/tags/${tag}`,
+        ...(existing ? [] : ['POST /graphql']),
+        'POST /repos/owner/remote/releases/generate-notes',
+      ]);
+    },
+  );
 
   it('serializes user-facing category inputs through the real Octokit request path', async () => {
     const parsedEmptyCategory = parseConfig({

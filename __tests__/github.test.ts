@@ -20,6 +20,7 @@ const unexpected = (method: string) =>
   vi.fn().mockRejectedValue(new Error(`Unexpected ${method} call`));
 
 const createReleaser = (overrides: Partial<Releaser> = {}): Releaser => ({
+  getRelease: unexpected('getRelease'),
   getReleaseByTag: unexpected('getReleaseByTag'),
   createRelease: unexpected('createRelease'),
   updateRelease: unexpected('updateRelease'),
@@ -90,6 +91,7 @@ describe('github', () => {
     } as const;
 
     const mockReleaser: Releaser = {
+      getRelease: unexpected('getRelease'),
       getReleaseByTag: () => Promise.reject({ status: 404 }),
       createRelease: () => Promise.reject('Not implemented'),
       updateRelease: () => Promise.reject('Not implemented'),
@@ -470,6 +472,32 @@ describe('github', () => {
         repo: 'repo',
         release_id: target.id,
       });
+    });
+
+    it('does not replace a release when matching metadata is still visible but unreadable', async () => {
+      const createRelease = vi.fn();
+      const unreadable = { status: 404, message: 'Matching release not readable' };
+      const releaser = lookupClient({
+        graphql: vi.fn().mockResolvedValue(metadataPage([{ databaseId: 42, tagName: 'target' }])),
+        rest: {
+          repos: {
+            getReleaseByTag: vi
+              .fn()
+              .mockResolvedValueOnce({ data: target })
+              .mockRejectedValue({ status: 404 }),
+            updateRelease: vi.fn().mockRejectedValue({ status: 404 }),
+            getRelease: vi
+              .fn()
+              .mockRejectedValueOnce({ status: 404 })
+              .mockRejectedValue(unreadable),
+            createRelease,
+          },
+        },
+      });
+      await expect(
+        release({ ...config, input_tag_name: 'target', input_name: 'new' }, releaser, 1),
+      ).rejects.toBe(unreadable);
+      expect(createRelease).not.toHaveBeenCalled();
     });
 
     it.each([404, 403, 500])(
@@ -909,6 +937,7 @@ describe('github', () => {
       const finalizeReleaseSpy = vi.fn(async () => ({ data: finalizedRelease }));
 
       const releaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -950,6 +979,7 @@ describe('github', () => {
       const finalizeReleaseSpy = vi.fn(async () => ({ data: finalizedRelease }));
 
       const releaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -1003,6 +1033,7 @@ describe('github', () => {
       const deleteReleaseSpy = vi.fn(async () => undefined);
 
       const releaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -1059,6 +1090,7 @@ describe('github', () => {
       const deleteReleaseSpy = vi.fn(async () => undefined);
 
       const releaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -1650,6 +1682,7 @@ describe('github', () => {
         return { data: createdRelease };
       });
       const mockReleaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject({ status: 404 }),
         createRelease: createReleaseSpy,
         updateRelease: () => Promise.reject('Not implemented'),
@@ -1732,6 +1765,48 @@ describe('github', () => {
       expect(createRelease).not.toHaveBeenCalled();
     });
 
+    it.each(['id', 'tag', 'draft', 'denied', 'listing failure'])(
+      'does not replace a release after PATCH 404 when reconciliation finds %s',
+      async (state) => {
+        const existing = {
+          id: 41,
+          tag_name: 'v1.0.0',
+          name: 'old',
+          upload_url: 'upload',
+          html_url: 'html',
+          target_commitish: 'main',
+          draft: false,
+          prerelease: false,
+          assets: [],
+        };
+        const updateError = { status: 404, message: 'PATCH failed' };
+        const accessError = { status: 403, message: 'forbidden' };
+        const getRelease = vi.fn().mockRejectedValue({ status: 404 });
+        if (state === 'id') getRelease.mockResolvedValue({ data: existing });
+        if (state === 'denied') getRelease.mockRejectedValue(accessError);
+        const getReleaseByTag = vi.fn().mockResolvedValueOnce({ data: existing });
+        if (state === 'tag') getReleaseByTag.mockResolvedValue({ data: { ...existing, id: 42 } });
+        else getReleaseByTag.mockRejectedValue({ status: 404 });
+        const createRelease = vi.fn();
+        const releaser = createReleaser({
+          getRelease,
+          getReleaseByTag,
+          updateRelease: vi.fn().mockRejectedValue(updateError),
+          createRelease,
+          releaseCandidatePages: async function* () {
+            if (state === 'listing failure') throw accessError;
+            yield { data: state === 'draft' ? [{ ...existing, id: 42, draft: true }] : [] };
+          },
+        });
+
+        await expect(release({ ...config, input_name: 'new' }, releaser, 1)).rejects.toBe(
+          state === 'denied' || state === 'listing failure' ? accessError : updateError,
+        );
+        expect(getRelease).toHaveBeenCalledWith({ owner: 'owner', repo: 'repo', release_id: 41 });
+        expect(createRelease).not.toHaveBeenCalled();
+      },
+    );
+
     it('creates a replacement after an existing-release update returns a nested response 404', async () => {
       const existingRelease: Release = {
         id: 41,
@@ -1758,15 +1833,17 @@ describe('github', () => {
       const getReleaseByTag = vi
         .fn()
         .mockResolvedValueOnce({ data: existingRelease })
+        .mockRejectedValueOnce({ status: 404 })
         .mockResolvedValue({ data: replacementRelease });
       const updateRelease = vi.fn().mockRejectedValue(updateError);
       const createRelease = vi.fn().mockResolvedValue({ data: replacementRelease });
       const releaser = createReleaser({
+        getRelease: vi.fn().mockRejectedValue({ status: 404 }),
         getReleaseByTag,
         updateRelease,
         createRelease,
         releaseCandidatePages: async function* () {
-          yield { data: [replacementRelease] };
+          yield { data: createRelease.mock.calls.length ? [replacementRelease] : [] };
         },
       });
 
@@ -1790,7 +1867,7 @@ describe('github', () => {
         make_latest: undefined,
         previous_tag_name: undefined,
       });
-      expect(getReleaseByTag).toHaveBeenCalledTimes(2);
+      expect(getReleaseByTag).toHaveBeenCalledTimes(3);
     });
 
     it.each([
@@ -1897,6 +1974,7 @@ describe('github', () => {
       const deleteReleaseAsset = vi.fn().mockResolvedValue(undefined);
 
       const mockReleaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -2006,6 +2084,7 @@ describe('github', () => {
       const uploadReleaseAsset = vi.fn().mockRejectedValue(testCase.uploadError);
 
       const mockReleaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -2064,6 +2143,7 @@ describe('github', () => {
       });
 
       const mockReleaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -2147,6 +2227,7 @@ describe('github', () => {
 
       let createAttempts = 0;
       const mockReleaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: ({ tag }) => {
           // First call returns 404 (release doesn't exist yet), subsequent calls find it
           if (createAttempts === 0) {
@@ -2269,6 +2350,7 @@ describe('github', () => {
       let lookupCount = 0;
       const deleteReleaseSpy = vi.fn(async () => undefined);
       const mockReleaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => {
           lookupCount += 1;
           if (lookupCount === 1) {
@@ -2373,6 +2455,7 @@ describe('github', () => {
       let created = false;
       const deleteReleaseSpy = vi.fn(async () => undefined);
       const mockReleaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject({ status: 404 }),
         createRelease: () => {
           created = true;
@@ -2482,6 +2565,7 @@ describe('github', () => {
       let lookupCount = 0;
       const deleteReleaseSpy = vi.fn(async () => undefined);
       const mockReleaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => {
           lookupCount += 1;
           if (lookupCount === 1) {
@@ -2527,6 +2611,7 @@ describe('github', () => {
         },
       }));
       const releaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -2599,6 +2684,7 @@ describe('github', () => {
         },
       ]);
       const releaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -2673,6 +2759,7 @@ describe('github', () => {
         },
       ]);
       const releaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -2730,6 +2817,7 @@ describe('github', () => {
         },
       ]);
       const releaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -2794,6 +2882,7 @@ describe('github', () => {
           },
         ]);
       const releaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
@@ -2846,6 +2935,7 @@ describe('github', () => {
 
       const deleteReleaseAssetSpy = vi.fn(async () => undefined);
       const releaser: Releaser = {
+        getRelease: unexpected('getRelease'),
         getReleaseByTag: () => Promise.reject('Not implemented'),
         createRelease: () => Promise.reject('Not implemented'),
         updateRelease: () => Promise.reject('Not implemented'),
