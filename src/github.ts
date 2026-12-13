@@ -204,6 +204,18 @@ export interface Releaser {
   }): Promise<UploadResponse>;
 }
 
+const notesLimit = 125000;
+
+function limitedBody(input: string): string {
+  if (input.length <= notesLimit) return input;
+  // GitHub counts Unicode code points rather than UTF-16 code units.
+  let end = 0;
+  for (let count = 0; count < notesLimit && end < input.length; count++) {
+    end += input.codePointAt(end)! > 0xffff ? 2 : 1;
+  }
+  return input.slice(0, end);
+}
+
 export class GitHubReleaser implements Releaser {
   github: GitHub;
   constructor(github: GitHub) {
@@ -272,17 +284,11 @@ export class GitHubReleaser implements Releaser {
   }
 
   truncateReleaseNotes(input: string): string {
-    const limit = 125000;
-    if (input.length <= limit) return input;
-
-    // GitHub counts Unicode code points rather than UTF-16 code units.
-    let end = 0;
-    for (let count = 0; count < limit && end < input.length; count++) {
-      end += input.codePointAt(end)! > 0xffff ? 2 : 1;
+    const body = limitedBody(input);
+    if (body !== input) {
+      console.warn(`Release notes exceed ${notesLimit} characters; truncating the combined body.`);
     }
-    if (end === input.length) return input;
-    console.warn(`Release notes exceed ${limit} characters; truncating the combined body.`);
-    return input.slice(0, end);
+    return body;
   }
 
   async createRelease(params: CreateReleaseParams): Promise<{ data: Release }> {
@@ -742,19 +748,10 @@ async function canonicalizeCreatedRelease(
   const attempts = Math.max(maxRetries, 1);
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
-    let releaseByTag: Release | undefined;
-    try {
-      releaseByTag = await findTagFromReleases(releaser, owner, repo, tag, 0);
-    } catch (error) {
-      console.warn(`error reloading release for tag ${tag}: ${error}`);
-    }
-
-    let recentReleases: Release[] = [];
-    try {
-      recentReleases = await recentReleasesByTag(releaser, owner, repo, tag);
-    } catch (error) {
-      console.warn(`error listing recent releases for tag ${tag}: ${error}`);
-    }
+    // Poll only a successful but still-empty discovery. The adapter already
+    // exhausted its read budget or rejected a non-retryable error.
+    const releaseByTag = await findTagFromReleases(releaser, owner, repo, tag, 0);
+    const recentReleases = await recentReleasesByTag(releaser, owner, repo, tag);
 
     const canonicalRelease = pickCanonicalRelease(recentReleases, releaseByTag);
     if (canonicalRelease) {
@@ -821,20 +818,9 @@ async function createRelease(
     commitMessage = ` using commit "${target_commitish}"`;
   }
   console.log(`👩‍🏭 Creating new GitHub release for tag ${tag_name}${commitMessage}...`);
+  let createdRelease: Release;
   try {
-    const createdRelease = await releaser.createRelease({ owner, repo, ...creation });
-    const canonicalRelease = await canonicalizeCreatedRelease(
-      releaser,
-      owner,
-      repo,
-      tag_name,
-      createdRelease.data,
-      maxRetries,
-    );
-    return {
-      release: canonicalRelease,
-      created: canonicalRelease.id === createdRelease.data.id,
-    };
+    createdRelease = (await releaser.createRelease({ owner, repo, ...creation })).data;
   } catch (error: unknown) {
     if (error instanceof ReleaseNotesError) throw error;
     const errorStatus = getErrorStatus(error);
@@ -855,7 +841,7 @@ async function createRelease(
           found.draft === draft &&
           found.prerelease === Boolean(prerelease) &&
           !generate_release_notes &&
-          (found.body ?? '') === (body ?? '') &&
+          (found.body ?? '') === limitedBody(body ?? '') &&
           (!target_commitish || found.target_commitish === target_commitish) &&
           !discussion_category_name &&
           make_latest === undefined
@@ -890,6 +876,17 @@ async function createRelease(
         throw error;
     }
   }
+
+  // A failure reconciling a confirmed POST is never a create failure.
+  const canonical = await canonicalizeCreatedRelease(
+    releaser,
+    owner,
+    repo,
+    tag_name,
+    createdRelease,
+    maxRetries,
+  );
+  return { release: canonical, created: canonical.id === createdRelease.id };
 }
 
 function isTagCreationBlockedError(error: unknown): boolean {
