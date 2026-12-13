@@ -290,8 +290,13 @@ The following outputs can be accessed via `${{ steps.<step-id>.outputs }}` from 
 | ------------ | ------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `url`        | String | Github.com URL for the release                                                                                                                                                            |
 | `id`         | String | Release ID                                                                                                                                                                                |
+| `created`    | String | `true` if this step created the final release, including a new draft or prerelease. `false` if it reused a release, even when publishing an existing draft. |
+| `tag_name`   | String | Tag name returned by the API for the final release. |
 | `upload_url` | String | URL for uploading assets to the release                                                                                                                                                   |
 | `assets`     | String | JSON array containing information about each updated (newly uploaded or overwritten) asset, in the format given [here](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) (minus the `uploader` field) |
+
+To run a later step only when the `release` step created a release, use
+`if: steps.release.outputs.created == 'true'`. This checks creation, not publication.
 
 As an example, you can use `${{ fromJSON(steps.<step-id>.outputs.assets)[0].browser_download_url }}` to get the download URL of the first asset.
 

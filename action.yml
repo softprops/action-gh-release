@@ -70,6 +70,10 @@ outputs:
     description: "URL to the Release HTML Page"
   id:
     description: "Release ID"
+  created:
+    description: "String 'true' if this step created the final release, including a new draft; 'false' if it reused a release, even when publishing an existing draft."
+  tag_name:
+    description: "Tag name returned by the API for the final release."
   upload_url:
     description: "URL for uploading assets to the release"
   assets:
