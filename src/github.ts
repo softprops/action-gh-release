@@ -24,6 +24,18 @@ const getErrorStatus = (error: unknown): number | undefined => {
   return typeof response?.status === 'number' ? response.status : undefined;
 };
 
+const isNotFoundError = (error: unknown): boolean => {
+  if (getErrorStatus(error) === 404) {
+    return true;
+  }
+
+  return (
+    error instanceof AggregateError &&
+    error.errors.length > 0 &&
+    error.errors.every((entry) => getErrorStatus(entry) === 404)
+  );
+};
+
 const getResponseData = (error: unknown): UnknownRecord | undefined => {
   const response = asRecord(asRecord(error)?.response);
   return asRecord(response?.data);
@@ -45,7 +57,7 @@ const getValidationErrors = (error: unknown): unknown[] => {
 };
 
 const hasValidationErrorCode = (error: unknown, code: string): boolean =>
-  asRecord(getValidationErrors(error)[0])?.code === code;
+  getValidationErrors(error).some((entry) => asRecord(entry)?.code === code);
 
 const fileUploadStream = (fileHandle: FileHandle): UploadBody => {
   const source = fileHandle.readableWebStream() as ReadableStream<UploadChunk>;
@@ -517,18 +529,30 @@ export const upload = async (
     // GitHub returns and the restored label we set when available.
     (currentAsset) => releaseAssetMatchesName(name, currentAsset),
   );
+  const deleteExistingAsset = async (assetId: number): Promise<void> => {
+    try {
+      await releaser.deleteReleaseAsset({
+        asset_id: assetId,
+        owner,
+        repo,
+        release_id: releaseId,
+      });
+    } catch (error: unknown) {
+      // Another concurrent workflow may have already deleted this asset.
+      if (isNotFoundError(error)) {
+        console.log(`⚠️ Asset ${name} (${assetId}) was already deleted; continuing...`);
+        return;
+      }
+      throw error;
+    }
+  };
   if (currentAsset) {
     if (config.input_overwrite_files === false) {
       console.log(`Asset ${name} already exists and overwrite_files is false...`);
       return null;
     } else {
       console.log(`♻️ Deleting previously uploaded asset ${name}...`);
-      await releaser.deleteReleaseAsset({
-        asset_id: currentAsset.id || 1,
-        owner,
-        repo,
-        release_id: releaseId,
-      });
+      await deleteExistingAsset(currentAsset.id || 1);
     }
   }
   console.log(`⬆️ Uploading ${name}...`);
@@ -682,12 +706,7 @@ export const upload = async (
         releaseAssetMatchesName(name, currentAsset),
       );
       if (latestAsset) {
-        await releaser.deleteReleaseAsset({
-          owner,
-          repo,
-          release_id: releaseId,
-          asset_id: latestAsset.id,
-        });
+        await deleteExistingAsset(latestAsset.id);
         return await handleUploadedAsset(await uploadAsset());
       }
     }

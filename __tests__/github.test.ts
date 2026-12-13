@@ -1910,6 +1910,75 @@ describe('github', () => {
       expect(uploadReleaseAsset).not.toHaveBeenCalled();
     });
 
+    it.each([
+      { name: 'direct 404', deletionError: { status: 404 } },
+      {
+        name: 'AggregateError of 404s from deleteReleaseAsset fallback',
+        deletionError: new AggregateError(
+          [{ status: 404 }, { response: { status: 404 } }],
+          'Failed to delete release asset 99',
+        ),
+      },
+    ])(
+      'continues upload when deleting an existing asset returns $name',
+      async ({ deletionError }) => {
+        const uploadReleaseAsset = vi.fn().mockResolvedValueOnce({
+          status: 201,
+          data: { id: 123, name: 'release.txt' },
+        });
+        const releaser = createReleaser({
+          deleteReleaseAsset: vi.fn().mockRejectedValueOnce(deletionError),
+          uploadReleaseAsset,
+        });
+
+        const result = await upload(
+          config,
+          releaser,
+          'https://uploads.github.com/repos/owner/repo/releases/1/assets',
+          '__tests__/release.txt',
+          [{ id: 99, name: 'release.txt' }],
+          1,
+        );
+
+        expect(result).toStrictEqual({ id: 123, name: 'release.txt' });
+        expect(uploadReleaseAsset).toHaveBeenCalledOnce();
+      },
+    );
+
+    it('continues retry upload when deleting a conflicting asset on 422 already_exists returns 404', async () => {
+      const uploadReleaseAsset = vi
+        .fn()
+        .mockRejectedValueOnce({
+          status: 422,
+          response: { data: { errors: [{ code: 'already_exists' }] } },
+        })
+        .mockResolvedValueOnce({
+          status: 201,
+          data: { id: 124, name: 'release.txt' },
+        });
+      const deleteReleaseAsset = vi
+        .fn()
+        .mockRejectedValueOnce(new AggregateError([{ status: 404 }, { status: 404 }], 'Not Found'));
+      const releaser = createReleaser({
+        listReleaseAssets: vi.fn().mockResolvedValue([{ id: 99, name: 'release.txt' }]),
+        deleteReleaseAsset,
+        uploadReleaseAsset,
+      });
+
+      const result = await upload(
+        config,
+        releaser,
+        'https://uploads.github.com/repos/owner/repo/releases/1/assets',
+        '__tests__/release.txt',
+        [],
+        1,
+      );
+
+      expect(result).toStrictEqual({ id: 124, name: 'release.txt' });
+      expect(deleteReleaseAsset).toHaveBeenCalledOnce();
+      expect(uploadReleaseAsset).toHaveBeenCalledTimes(2);
+    });
+
     it('skips deletion and upload when overwrite_files is false', async () => {
       const deleteReleaseAsset = vi.fn();
       const uploadReleaseAsset = vi.fn();
