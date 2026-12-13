@@ -1,5 +1,6 @@
 import { open, type FileHandle } from 'fs/promises';
-import { lookup } from 'mime-types';
+import { types } from 'mime-types';
+import { extname } from 'node:path';
 import { createHash, hash as hashBytes } from 'node:crypto';
 import type { Snapshot } from './upload-queue';
 import type { Releaser, RemoteAsset, UploadResponse } from './github';
@@ -17,7 +18,11 @@ export function checkDigest(asset: RemoteAsset, expected: string): 'verified' | 
 }
 
 export const mimeOrDefault = (path: string): string => {
-  return lookup(path) || 'application/octet-stream';
+  // Match mime-types.lookup, including bare extensions and dotfiles.
+  const extension = extname('x.' + path)
+    .toLowerCase()
+    .slice(1);
+  return Object.hasOwn(types, extension) ? types[extension] : 'application/octet-stream';
 };
 
 export async function prepareFile(
