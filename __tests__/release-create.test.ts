@@ -26,6 +26,7 @@ describe('release mutation transport', () => {
   const requests: CapturedRequest[] = [];
   const releases = new Map<string, Omit<Release, 'name'> & { name?: string | null }>();
   const routes: string[] = [];
+  const postCreateReads: number[] = [];
 
   beforeAll(async () => {
     server = createServer(async (request, response) => {
@@ -34,16 +35,26 @@ describe('release mutation transport', () => {
       const tagMatch = url.pathname.match(/^\/repos\/owner\/remote\/releases\/tags\/(.+)$/);
       if (request.method === 'GET' && tagMatch) {
         const release = releases.get(decodeURIComponent(tagMatch[1]));
+        if (release?.tag_name.startsWith('after-post-')) {
+          const status = Number(release.tag_name.slice('after-post-'.length));
+          postCreateReads.push(status);
+          if (status === 429) response.setHeader('retry-after', '120');
+          response.writeHead(status, { 'content-type': 'application/json' });
+          response.end(JSON.stringify({ message: 'post-create lookup denied' }));
+          return;
+        }
         response.writeHead(release ? 200 : 404, { 'content-type': 'application/json' });
         response.end(JSON.stringify(release ?? { message: 'Not Found' }));
         return;
       }
 
       if (request.method === 'POST' && url.pathname === '/graphql') {
-        const nodes = Array.from(releases.values(), ({ id, tag_name }) => ({
-          databaseId: id,
-          tagName: tag_name,
-        }));
+        const nodes = Array.from(releases.values())
+          .filter((r) => !r.tag_name.startsWith('after-post-'))
+          .map(({ id, tag_name }) => ({
+            databaseId: id,
+            tagName: tag_name,
+          }));
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(
           JSON.stringify({
@@ -111,6 +122,10 @@ describe('release mutation transport', () => {
           assets: [],
         };
         releases.set(tag, createdRelease);
+        if (tag === 'lost-long-body') {
+          request.socket.destroy();
+          return;
+        }
         response.writeHead(201, { 'content-type': 'application/json' });
         response.end(JSON.stringify(createdRelease));
         return;
@@ -170,6 +185,43 @@ describe('release mutation transport', () => {
       ]);
     },
   );
+
+  it.each([
+    [403, 1],
+    [429, 1],
+    [503, 3],
+  ])(
+    'does not restart exhausted %i reads after creation',
+    async (status, attempts) => {
+      const tag = `after-post-${status}`;
+      const config = parseConfig({ GITHUB_REPOSITORY: 'owner/remote', INPUT_TAG_NAME: tag });
+      const client = new GitHubReleaser(getOctokit('fixture', { baseUrl }));
+      const start = routes.length;
+      const result = await release(config, client).catch((error: unknown) => error);
+      expect(postCreateReads.filter((s) => s === status)).toHaveLength(attempts);
+      expect(result).toMatchObject({ status });
+      expect(
+        routes.slice(start).filter((r) => r === 'POST /repos/owner/remote/releases'),
+      ).toHaveLength(1);
+      expect(routes.at(-1)).toBe(`GET /repos/owner/remote/releases/tags/${tag}`);
+    },
+    12000,
+  );
+
+  it('compares a lost create receipt with the exact truncated Unicode payload', async () => {
+    const body = 'x'.repeat(124999) + '🧪';
+    const config = parseConfig({
+      GITHUB_REPOSITORY: 'owner/remote',
+      INPUT_TAG_NAME: 'lost-long-body',
+      INPUT_BODY: body + 'z',
+    });
+    const client = new GitHubReleaser(getOctokit('fixture', { baseUrl }));
+    const start = requests.length;
+    const result = await release(config, client, 1);
+    expect(requests.slice(start)).toHaveLength(1);
+    expect(result.created).toBe(false);
+    expect(result.release.body === body).toBe(true);
+  });
 
   it('defaults an unnamed new release to its tag', async () => {
     const config = parseConfig({
