@@ -22,7 +22,7 @@ inputs:
     description: "Identify the release as a prerelease. Defaults to false"
     required: false
   preserve_order:
-    description: "Upload artifacts sequentially in the provided order instead of up to eight at a time. This does not control the final display order GitHub uses for release assets."
+    description: "Upload artifacts one at a time in the provided order instead of using bounded parallel uploads. This does not control the final display order GitHub uses for release assets."
     required: false
   files:
     description: "Newline-delimited list of path globs for asset files to upload. Overlapping globs upload each matched path once. Asset-only runs do not update release metadata. Escape glob metacharacters when matching literal filenames that contain them. `~/...` expands to the runner home directory. On Windows, both \\ and / path separators are accepted. GitHub may normalize raw asset filenames that contain special characters; the action restores the asset label when possible, but the final download name remains GitHub-controlled."

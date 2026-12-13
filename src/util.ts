@@ -173,25 +173,34 @@ export const normalizeFilePattern = (
   return normalizeGlobPattern(expandHomePattern(pattern, homeDirectory), platform);
 };
 
-function* patternFiles(pattern: string, cwd?: string): Generator<string> {
-  for (const match of glob.sync(normalizeFilePattern(pattern), {
-    cwd,
-    dot: true,
-    absolute: false,
-  })) {
+function* patternFiles(
+  pattern: string,
+  cwd?: string,
+  sizes?: Map<string, number>,
+): Generator<string> {
+  // Explicit basenames need no glob walk. Leave paths, escapes, expansion
+  // and metacharacters to glob, including platform-specific normalization.
+  const matches = /^[a-z0-9_-][a-z0-9_.-]*$/i.test(pattern)
+    ? [pattern]
+    : glob.sync(normalizeFilePattern(pattern), { cwd, dot: true, absolute: false });
+  for (const match of matches) {
     const file = cwd && !pathLib.isAbsolute(match) ? pathLib.join(cwd, match) : match;
     try {
-      if (statSync(file).isFile()) yield file;
+      const info = statSync(file);
+      if (info.isFile()) {
+        sizes?.set(file, info.size);
+        yield file;
+      }
     } catch {
       // Ignore matches that can no longer be read.
     }
   }
 }
 
-export const paths = (patterns: string[], cwd?: string): string[] => {
+export const paths = (patterns: string[], cwd?: string, sizes?: Map<string, number>): string[] => {
   const files = new Set<string>();
   for (const pattern of patterns) {
-    for (const file of patternFiles(pattern, cwd)) files.add(file);
+    for (const file of patternFiles(pattern, cwd, sizes)) files.add(file);
   }
   return [...files];
 };

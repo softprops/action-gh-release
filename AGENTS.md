@@ -17,7 +17,8 @@ Optimize for stability, reproducibility, and clear user value over broad rewrite
 
 - `src/main.ts` is the action bootstrap; `src/run.ts` orchestrates config parsing, validation, release creation/update, asset uploads, finalization, and outputs.
 - `src/github.ts` owns release discovery, lifecycle and API adaptation. `src/metadata.ts` plans changes without filesystem or network access.
-- `src/assets.ts` reconciles assets and final output IDs. `src/upload-transport.ts` owns opened file handles and upload streams.
+- `src/assets.ts` reconciles assets and final output IDs. `src/upload-queue.ts` budgets requests, handles and small snapshots. `src/upload-transport.ts` owns streamed handles.
+- Keep a replacement slot through deletion and upload, including conflict recovery. On failure stop claiming work, drain active uploads and never publish a partial set. Compare workloads separately against stable.
 - `src/api-errors.ts` inspects provider errors; `src/retry.ts` bounds retry decisions. `src/util.ts` parses inputs and normalizes paths.
 - Keep metadata preparation failures distinct from mutation failures. Reconcile ambiguous writes before considering a replay; never retry a consumed upload stream.
 - Validate local replacement readiness and the remote asset ID before deleting. Replacement is not atomic; preserve the single-publisher contract.

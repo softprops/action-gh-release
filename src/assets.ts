@@ -1,4 +1,5 @@
 import { basename } from 'path';
+import type { Snapshot } from './upload-queue';
 import type { Release, Releaser, RemoteAsset, AssetMatcher } from './github';
 import { alignAssetName, type Config } from './util';
 import {
@@ -41,6 +42,7 @@ export const upload = async (
   currentAssets: RemoteAsset[],
   releaseId: number,
   receipts?: { replaced: Set<number>; digests: Map<number, string> },
+  read?: Snapshot,
 ): Promise<RemoteAsset | null> => {
   const [owner, repo] = config.github_repository.split('/');
   const name = basename(path);
@@ -79,8 +81,12 @@ export const upload = async (
     return undefined;
   };
   const prepare = (previous: RemoteAsset | undefined) =>
-    prepareFile(path, name, previous, (asset_id) =>
-      releaser.deleteReleaseAsset({ owner, repo, release_id: releaseId, asset_id }),
+    prepareFile(
+      path,
+      name,
+      previous,
+      (asset_id) => releaser.deleteReleaseAsset({ owner, repo, release_id: releaseId, asset_id }),
+      read,
     );
   const maybeRestoreAssetLabel = async (uploadedAsset: RemoteAsset, digest: string) => {
     if (!uploadedAsset.name || uploadedAsset.name === name || !uploadedAsset.id) {

@@ -361,6 +361,7 @@ describe('release asset upload transport', () => {
       const releaser = new GitHubReleaser(getOctokit(config.github_token));
       const post = vi.spyOn(releaser, 'uploadReleaseAsset').mockImplementation(async ({ data }) => {
         if (kind !== 'incomplete') {
+          if (Buffer.isBuffer(data)) throw new Error('Large upload must stream');
           const reader = data.getReader();
           const hash = createHash('sha256');
           let reads = 0;
