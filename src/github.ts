@@ -308,9 +308,17 @@ export class GitHubReleaser implements Releaser {
   }
 
   truncateReleaseNotes(input: string): string {
-    // release notes can be a maximum of 125000 characters
-    const githubNotesMaxCharLength = 125000;
-    return input.substring(0, githubNotesMaxCharLength - 1);
+    const limit = 125000;
+    if (input.length <= limit) return input;
+
+    // GitHub counts Unicode code points rather than UTF-16 code units.
+    let end = 0;
+    for (let count = 0; count < limit && end < input.length; count++) {
+      end += input.codePointAt(end)! > 0xffff ? 2 : 1;
+    }
+    if (end === input.length) return input;
+    console.warn(`Release notes exceed ${limit} characters; truncating the combined body.`);
+    return input.slice(0, end);
   }
 
   async createRelease(params: CreateReleaseParams): Promise<{ data: Release }> {
