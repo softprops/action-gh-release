@@ -38,7 +38,10 @@ Use this checklist when cutting a new `action-gh-release` release.
    - Example: `git tag -a vX.Y.Z -m "vX.Y.Z" <release-commit>`
    - Push only the full version tag first, then wait for its tag-triggered CI to pass.
 9. Move the floating major tag to the same merged release commit.
-   - For the current major line, run `npm run updatetag` to move `v3`.
+   - For the current major line, check that `origin` fetches from and pushes to the same upstream URL. Keep the annotated full version tag you pushed locally.
+   - Inspect `git ls-remote --tags origin 'refs/tags/v3' 'refs/tags/v3^{}'`. Check the peeled `v3^{}` commit against the previous qualified release and record the **unpeeled `refs/tags/v3` object ID** as `EXPECTED_V3`. Do not use a commit SHA, local `v3`, or an automatically refreshed value as the lease. To load the previous annotation without moving local tags, run `git fetch --no-tags origin refs/tags/v3`.
+   - Run `npm run updatetag -- v3.X.Y "$RELEASE_COMMIT" "$EXPECTED_V3"` with the exact version and full qualified merge SHA from steps 7–8. The helper checks the local and remote release annotation and target, creates an unsigned `v3` annotation, and updates only remote `v3` in one leased push. It does not move local tags or depend on `HEAD`.
+   - Stop on any failure. Inspect both remote tags and their peeled commits before proceeding; never force, delete, or blindly retry. Only `v3` is leased: if the full version tag changes during the push, the post-push check can report failure **after** `v3` has moved.
    - Do not move `v2`; it is frozen at the final, unsupported `v2.6.2` release.
    - Verify `v3` and the full version tag are annotated and peel to the same commit.
    - Verify `v2` did not move, then wait for the separate `v3` tag-triggered CI run to pass.
