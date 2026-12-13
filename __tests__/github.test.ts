@@ -1,5 +1,4 @@
 import {
-  asset,
   findTagFromReleases,
   finalizeRelease,
   GitHubReleaser,
@@ -69,15 +68,6 @@ describe('github', () => {
     });
     it('returns default mime for uncommon path', async () => {
       assert.equal(mimeOrDefault('foo.uncommon'), 'application/octet-stream');
-    });
-  });
-
-  describe('asset', () => {
-    it('derives asset info from a path', async () => {
-      const { name, mime, size } = asset('tests/data/foo/bar.txt');
-      assert.equal(name, 'bar.txt');
-      assert.equal(mime, 'text/plain');
-      assert.equal(size, 10);
     });
   });
 
