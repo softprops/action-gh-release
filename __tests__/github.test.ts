@@ -326,12 +326,16 @@ describe('github', () => {
       assets: [],
     };
 
+    const uploadedAssetIds = new Set([7]);
+
     it('returns assets with the repository and release parameters', async () => {
       const assets = [{ id: 7, name: 'action.zip' }];
       const listReleaseAssetsSpy = vi.fn().mockResolvedValue(assets);
       const releaser = createReleaser({ listReleaseAssets: listReleaseAssetsSpy });
 
-      await expect(listReleaseAssets(config, releaser, releaseToInspect)).resolves.toBe(assets);
+      await expect(
+        listReleaseAssets(config, releaser, releaseToInspect, uploadedAssetIds),
+      ).resolves.toBe(assets);
       expect(listReleaseAssetsSpy).toHaveBeenCalledOnce();
       expect(listReleaseAssetsSpy).toHaveBeenCalledWith({
         owner: 'owner',
@@ -348,7 +352,9 @@ describe('github', () => {
         .mockResolvedValueOnce(assets);
       const releaser = createReleaser({ listReleaseAssets: listReleaseAssetsSpy });
 
-      await expect(listReleaseAssets(config, releaser, releaseToInspect, 2)).resolves.toBe(assets);
+      await expect(
+        listReleaseAssets(config, releaser, releaseToInspect, uploadedAssetIds, 2),
+      ).resolves.toBe(assets);
       expect(listReleaseAssetsSpy).toHaveBeenCalledTimes(2);
     });
 
@@ -361,7 +367,13 @@ describe('github', () => {
       });
       const list = vi.fn().mockRejectedValueOnce({ status: 500 }).mockRejectedValue(cause);
       const releaser = createReleaser({ listReleaseAssets: list });
-      const error = await listReleaseAssets(config, releaser, releaseToInspect, 2).catch((e) => e);
+      const error = await listReleaseAssets(
+        config,
+        releaser,
+        releaseToInspect,
+        uploadedAssetIds,
+        2,
+      ).catch((e) => e);
 
       expect(list).toHaveBeenCalledTimes(2);
       expect(error.cause).toBe(cause);
@@ -378,9 +390,9 @@ describe('github', () => {
 
     it('does not call the API with a zero attempt budget', async () => {
       const releaser = createReleaser({});
-      await expect(listReleaseAssets(config, releaser, releaseToInspect, 0)).rejects.toThrow(
-        'Listing release assets failed after 0 attempts.',
-      );
+      await expect(
+        listReleaseAssets(config, releaser, releaseToInspect, uploadedAssetIds, 0),
+      ).rejects.toThrow('Listing release assets failed after 0 attempts.');
       expect(releaser.listReleaseAssets).not.toHaveBeenCalled();
     });
   });
