@@ -264,6 +264,12 @@ require a release metadata update when its requested values are unchanged.
 Other edits also leave `target_commitish` out of the update unless it changes.
 If a requested metadata change is denied, the action fails before uploading.
 
+The action opens a replacement file before deleting the existing asset, but a
+failed upload can still leave it missing. Parallel uploads stop scheduling new
+files on failure and wait for active uploads to finish. Inspect the release
+before rerunning a failed publish; the server may have accepted a write even
+when the runner did not receive a response.
+
 💡 Draft status is handled separately during finalization. If the action reuses an
 existing draft release, set `draft: true` to keep it draft; if `draft` is omitted,
 the action will publish that draft after uploading assets.
@@ -296,8 +302,14 @@ The following outputs can be accessed via `${{ steps.<step-id>.outputs }}` from 
 | `body`       | String | Final release body returned by the API, or an empty string if the body is null or absent. |
 | `assets`     | String | JSON array containing information about each updated (newly uploaded or overwritten) asset, in the format given [here](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) (minus the `uploader` field) |
 
+If an uploaded ID is missing from the final listing, the action refreshes once
+and warns if it is still absent. `assets` contains only the matching entries
+returned by the server, not a fallback URL from an unpublished draft.
+
 To run a later step only when the `release` step created a release, use
 `if: steps.release.outputs.created == 'true'`. This checks creation, not publication.
+When the response to creation is lost and the action recovers a matching
+release, `created` is `false` because ownership could not be confirmed.
 
 As an example, you can use `${{ fromJSON(steps.<step-id>.outputs.assets)[0].browser_download_url }}` to get the download URL of the first asset.
 
