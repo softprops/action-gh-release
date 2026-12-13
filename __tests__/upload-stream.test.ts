@@ -1,5 +1,6 @@
 import { getOctokit } from '@actions/github';
 import { createHash } from 'crypto';
+import { once } from 'events';
 import { createServer, type Server } from 'http';
 import { type AddressInfo } from 'net';
 import { mkdtemp, open, rm, writeFile } from 'fs/promises';
@@ -365,6 +366,65 @@ describe('release asset upload transport', () => {
     }
   });
 
+  it.each([
+    { matchPage: 1, expected: [1] },
+    { matchPage: 2, expected: [1, 2] },
+    { matchPage: null, expected: [1, 2, 3] },
+  ])(
+    'stops conflict recovery at label match on page $matchPage',
+    async ({ matchPage, expected }) => {
+      const fixture = fixtures[0];
+      const pages: number[] = [];
+      const deleted: string[] = [];
+      const server = createServer((request, response) => {
+        const url = new URL(request.url!, `http://${request.headers.host}`);
+        if (request.method === 'DELETE') {
+          deleted.push(url.pathname);
+          response.writeHead(204).end();
+          return;
+        }
+        const page = Number(url.searchParams.get('page') ?? 1);
+        pages.push(page);
+        if (page < 3) {
+          url.searchParams.set('page', String(page + 1));
+          response.setHeader('Link', `<${url}>; rel="next"`);
+        }
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(
+          JSON.stringify([
+            { id: page, name: `other-${page}`, label: page === matchPage ? fixture.name : null },
+          ]),
+        );
+      });
+      const uploads = await startUploadServer((index) => (index === 0 ? 422 : 201));
+      try {
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        const releaser = new GitHubReleaser(getOctokit(config.github_token, { baseUrl }));
+        const result = upload(config, releaser, uploads.uploadUrl, fixture.path, [], 1);
+        if (matchPage === null) {
+          await expect(result).rejects.toMatchObject({ status: 422 });
+          expect(deleted).toEqual([]);
+        } else {
+          await expect(result).resolves.toMatchObject({ name: fixture.name });
+          expect(deleted).toEqual([`/repos/owner/repo/releases/assets/${matchPage}`]);
+        }
+        expect(pages).toEqual(expected);
+        pages.length = 0;
+        const inventory = await releaser.listReleaseAssets({
+          owner: 'owner',
+          repo: 'repo',
+          release_id: 1,
+        });
+        expect(inventory.map(({ id }) => id)).toEqual([1, 2, 3]);
+        expect(pages).toEqual([1, 2, 3]);
+      } finally {
+        await Promise.all([closeServer(server), closeServer(uploads.server)]);
+      }
+    },
+  );
+
   it('opens a fresh upload body after an already-exists response', async () => {
     const fixture = fixtures[0];
     const { server, uploadUrl, receipts } = await startUploadServer((index) =>
@@ -412,7 +472,7 @@ describe('release asset upload transport', () => {
       await expect(upload(config, releaser, uploadUrl, fixture.path, [], 1)).rejects.toMatchObject({
         status: 404,
       });
-      expect(list).toHaveBeenCalledWith({ owner: 'owner', repo: 'repo', release_id: 1 });
+      expect(list.mock.calls[0][0]).toEqual({ owner: 'owner', repo: 'repo', release_id: 1 });
       expect(receipts.map(({ method }) => method)).toEqual(['POST']);
       expect(remove).not.toHaveBeenCalled();
     } finally {
