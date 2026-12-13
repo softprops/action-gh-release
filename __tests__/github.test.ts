@@ -2036,7 +2036,7 @@ describe('github', () => {
       );
 
       expect(result).toStrictEqual({ id: 123, name: 'release.txt' });
-      expect(listReleaseAssets).toHaveBeenCalledWith({
+      expect(listReleaseAssets.mock.calls[0][0]).toEqual({
         owner: 'owner',
         repo: 'repo',
         release_id: 1,
@@ -2208,7 +2208,7 @@ describe('github', () => {
         );
 
         expect(result).toStrictEqual({ id: 123, name: 'default.config', label: '.config' });
-        expect(listReleaseAssets).toHaveBeenCalledWith({
+        expect(listReleaseAssets.mock.calls[0][0]).toEqual({
           owner: 'owner',
           repo: 'repo',
           release_id: 1,
@@ -2763,7 +2763,7 @@ describe('github', () => {
           name: 'default.config',
           label: '.config',
         });
-        expect(listReleaseAssetsSpy).toHaveBeenCalledWith({
+        expect(listReleaseAssetsSpy.mock.calls[0][0]).toEqual({
           owner: 'owner',
           repo: 'repo',
           release_id: 1,
@@ -2828,7 +2828,7 @@ describe('github', () => {
           1,
         );
 
-        expect(listReleaseAssetsSpy).toHaveBeenCalledWith({
+        expect(listReleaseAssetsSpy.mock.calls[0][0]).toEqual({
           owner: 'owner',
           repo: 'repo',
           release_id: 1,
@@ -2889,7 +2889,7 @@ describe('github', () => {
           1,
         );
 
-        expect(listReleaseAssetsSpy).toHaveBeenCalledWith({
+        expect(listReleaseAssetsSpy.mock.calls[0][0]).toEqual({
           owner: 'owner',
           repo: 'repo',
           release_id: 1,

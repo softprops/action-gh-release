@@ -180,6 +180,8 @@ const releaseCreation404Message = (
   return `GitHub returned 404 while creating the release. ${repositoryAccessGuidance(owner, repo)}${discussionGuidance} GitHub response: ${errorMessage(error)}`;
 };
 
+type AssetMatcher = (asset: { id: number; name: string; label?: string | null }) => boolean;
+
 export interface Releaser {
   getRelease(params: {
     owner: string;
@@ -208,11 +210,11 @@ export interface Releaser {
     requireReadableMatches?: boolean;
   }): AsyncIterable<{ data: Release[] }>;
 
-  listReleaseAssets(params: {
-    owner: string;
-    repo: string;
-    release_id: number;
-  }): Promise<Array<{ id: number; name: string; label?: string | null; [key: string]: any }>>;
+  // Recovery callers need only the first match; implementations may return the full list.
+  listReleaseAssets(
+    params: { owner: string; repo: string; release_id: number },
+    firstMatch?: AssetMatcher,
+  ): Promise<Array<{ id: number; name: string; label?: string | null; [key: string]: any }>>;
 
   deleteReleaseAsset(params: {
     owner: string;
@@ -409,14 +411,20 @@ export class GitHubReleaser implements Releaser {
     } while (true);
   }
 
-  async listReleaseAssets(params: {
-    owner: string;
-    repo: string;
-    release_id: number;
-  }): Promise<Array<{ id: number; name: string; label?: string | null; [key: string]: any }>> {
-    return this.github.paginate(this.github.rest.repos.listReleaseAssets, {
-      ...params,
-      per_page: 100,
+  async listReleaseAssets(
+    params: { owner: string; repo: string; release_id: number },
+    firstMatch?: AssetMatcher,
+  ): Promise<Array<{ id: number; name: string; label?: string | null; [key: string]: any }>> {
+    const route = this.github.rest.repos.listReleaseAssets;
+    const options = { ...params, per_page: 100 };
+    if (!firstMatch) {
+      return this.github.paginate(route, options);
+    }
+    return this.github.paginate(route, options, ({ data }, done) => {
+      const match = data.find(firstMatch);
+      if (!match) return [];
+      done();
+      return [match];
     });
   }
 
@@ -545,20 +553,16 @@ export const upload = async (
   const mime = mimeOrDefault(path);
   const endpoint = new URL(url);
   endpoint.searchParams.append('name', name);
-  const findReleaseAsset = async (
-    matches: (asset: { id: number; name: string; label?: string | null }) => boolean,
-    attempts: number = 3,
-  ) => {
+  const findReleaseAsset = async (matches: AssetMatcher, attempts: number = 3) => {
     if (releaseId === undefined) {
       return undefined;
     }
 
     for (let attempt = 1; attempt <= attempts; attempt++) {
-      const latestAssets = await releaser.listReleaseAssets({
-        owner,
-        repo,
-        release_id: releaseId,
-      });
+      const latestAssets = await releaser.listReleaseAssets(
+        { owner, repo, release_id: releaseId },
+        matches,
+      );
       const latestAsset = latestAssets.find(matches);
       if (latestAsset) {
         return latestAsset;
@@ -709,13 +713,9 @@ export const upload = async (
       console.log(
         `⚠️ Asset ${name} already exists (race condition), refreshing assets and retrying once...`,
       );
-      const latestAssets = await releaser.listReleaseAssets({
-        owner,
-        repo,
-        release_id: releaseId,
-      });
-      const latestAsset = latestAssets.find((currentAsset) =>
-        releaseAssetMatchesName(name, currentAsset),
+      const latestAsset = await findReleaseAsset(
+        (currentAsset) => releaseAssetMatchesName(name, currentAsset),
+        1,
       );
       if (latestAsset) {
         return await handleUploadedAsset(await uploadAsset(await prepare(latestAsset)));
