@@ -1,18 +1,19 @@
 import { open, type FileHandle } from 'fs/promises';
 import { lookup } from 'mime-types';
-import type { Releaser } from './github';
-type UploadChunk = ArrayBuffer | Uint8Array<ArrayBufferLike>;
+import { createHash } from 'node:crypto';
+import type { Releaser, RemoteAsset, UploadResponse } from './github';
+
+export type UploadedFile = { response: UploadResponse; digest: string };
+
 export type UploadBody = ReadableStream<Uint8Array<ArrayBufferLike>>;
-const fileUploadStream = (fileHandle: FileHandle): UploadBody => {
-  const source = fileHandle.readableWebStream() as ReadableStream<UploadChunk>;
-  return source.pipeThrough(
-    new TransformStream<UploadChunk, Uint8Array<ArrayBufferLike>>({
-      transform(chunk, controller) {
-        controller.enqueue(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk));
-      },
-    }),
-  );
-};
+
+export function checkDigest(asset: RemoteAsset, expected: string): 'verified' | 'unavailable' {
+  if (typeof asset.digest !== 'string' || !/^sha256:/i.test(asset.digest)) return 'unavailable';
+  if (asset.digest.toLowerCase() !== expected) {
+    throw new Error(`SHA-256 mismatch for release asset ${asset.id} (${asset.name})`);
+  }
+  return 'verified';
+}
 
 export const mimeOrDefault = (path: string): string => {
   return lookup(path) || 'application/octet-stream';
@@ -48,16 +49,39 @@ export async function sendFile(
   name: string,
   mime: string,
   { fh, size }: { fh: FileHandle; size: number },
-) {
+): Promise<UploadedFile> {
   try {
     console.log(`⬆️ Uploading ${name}...`);
-    return await releaser.uploadReleaseAsset({
+    const hash = createHash('sha256');
+    let remaining = size;
+    // Read on demand in bounded chunks. Hash exactly the bytes supplied to
+    // this POST, without a second file read or a tee that can buffer the file.
+    const data: UploadBody = new ReadableStream(
+      {
+        async pull(controller) {
+          if (remaining > 0) {
+            const buffer = Buffer.allocUnsafe(Math.min(remaining, 128 * 1024));
+            const { bytesRead } = await fh.read(buffer);
+            if (!bytesRead) throw new Error(`Unexpected end of file uploading ${name}`);
+            const chunk = buffer.subarray(0, bytesRead);
+            hash.update(chunk);
+            controller.enqueue(chunk);
+            remaining -= bytesRead;
+          }
+          if (remaining === 0) controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const response = await releaser.uploadReleaseAsset({
       url: endpoint.toString(),
       size,
       mime,
       token,
-      data: fileUploadStream(fh),
+      data,
     });
+    if (response.status === 201 && remaining !== 0) throw new Error(`Incomplete upload of ${name}`);
+    return { response, digest: `sha256:${hash.digest('hex')}` };
   } finally {
     await fh.close();
   }

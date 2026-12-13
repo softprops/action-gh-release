@@ -313,6 +313,31 @@ describe('release asset upload transport', () => {
     }
   });
 
+  it('closes the file without replaying a mid-stream disconnect', async () => {
+    const file = fixtures[5];
+    const requests: number[] = [];
+    const server = createServer((request) => {
+      request.once('data', (chunk) => {
+        requests.push(chunk.length);
+        request.socket.destroy();
+      });
+    });
+    try {
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/assets`;
+      const releaser = new GitHubReleaser(getOctokit(config.github_token));
+      await expect(upload(config, releaser, url, file.path, [], 1)).rejects.toMatchObject({
+        status: 500,
+      });
+      expect(requests).toHaveLength(1);
+      expect(requests[0]).toBeLessThan(file.size);
+      await expectLastFileHandleClosed();
+    } finally {
+      await closeServer(server);
+    }
+  });
+
   it('closes the file handle when the request fails', async () => {
     const fixture = fixtures[0];
     const { server, uploadUrl } = await startUploadServer(() => 500);
@@ -329,43 +354,40 @@ describe('release asset upload transport', () => {
     }
   });
 
-  it('normalizes ArrayBuffer chunks before they reach the Octokit transport', async () => {
-    const fixture = fixtures[0];
-    const { server, uploadUrl, receipts } = await startUploadServer();
-    const releaser = new GitHubReleaser(getOctokit(config.github_token));
-    const actual = await vi.importActual<typeof import('fs/promises')>('fs/promises');
-    openFile.mockImplementationOnce(async (...args: Parameters<typeof actual.open>) => {
-      const fileHandle = await actual.open(...args);
-      const readableWebStream = fileHandle.readableWebStream.bind(fileHandle);
-      Object.defineProperty(fileHandle, 'readableWebStream', {
-        configurable: true,
-        value: () =>
-          readableWebStream().pipeThrough(
-            new TransformStream<Uint8Array, ArrayBuffer>({
-              transform(chunk, controller) {
-                controller.enqueue(chunk.slice().buffer);
-              },
-            }),
-          ),
+  it.each(['verified', 'unavailable', 'mismatch', 'incomplete'])(
+    'checks the submitted stream against a %s receipt',
+    async (kind) => {
+      const file = fixtures[5];
+      const releaser = new GitHubReleaser(getOctokit(config.github_token));
+      const post = vi.spyOn(releaser, 'uploadReleaseAsset').mockImplementation(async ({ data }) => {
+        if (kind !== 'incomplete') {
+          const reader = data.getReader();
+          const hash = createHash('sha256');
+          let reads = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            expect(value).toBeInstanceOf(Uint8Array);
+            hash.update(value);
+            reads++;
+          }
+          expect(reads).toBeGreaterThan(1);
+          expect(hash.digest('hex')).toBe(file.digest);
+        }
+        const digest =
+          kind === 'unavailable'
+            ? null
+            : `sha256:${kind === 'mismatch' ? '0'.repeat(64) : file.digest}`;
+        return { status: 201, data: { id: 123, name: file.name, digest } };
       });
-      return fileHandle;
-    });
-
-    try {
-      await expect(upload(config, releaser, uploadUrl, fixture.path, [], 1)).resolves.toEqual({
-        id: 123,
-        name: fixture.name,
-      });
-      expect(receipts).toHaveLength(1);
-      expect(receipts[0]).toMatchObject({
-        size: fixture.size,
-        digest: fixture.digest,
-      });
+      const pending = upload(config, releaser, 'https://example.invalid', file.path, [], 1);
+      if (kind === 'incomplete') await expect(pending).rejects.toThrow('Incomplete upload');
+      else if (kind === 'mismatch') await expect(pending).rejects.toThrow('SHA-256 mismatch');
+      else await expect(pending).resolves.toMatchObject({ id: 123 });
+      expect(post).toHaveBeenCalledOnce();
       await expectLastFileHandleClosed();
-    } finally {
-      await closeServer(server);
-    }
-  });
+    },
+  );
 
   it.each([
     { matchPage: 1, expected: [1] },

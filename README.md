@@ -272,6 +272,11 @@ when the runner did not receive a response.
 A failed upload is not treated as successful just because an asset with the
 same name is visible. Label restoration is best effort and only updates the
 asset ID returned by the upload.
+When the provider supplies a SHA-256 digest, the action compares it with the
+bytes streamed to that upload. A mismatch fails the step without another write.
+A digest visible only in the final listing may reveal a mismatch after publication.
+Providers without SHA-256 digests retain normal upload behavior; a successful
+response is not independent proof of the stored bytes.
 
 💡 Draft status is handled separately during finalization. If the action reuses an
 existing draft release, set `draft: true` to keep it draft; if `draft` is omitted,
