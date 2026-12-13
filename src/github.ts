@@ -538,6 +538,7 @@ export const upload = async (
   path: string,
   currentAssets: Array<{ id: number; name: string; label?: string | null }>,
   releaseId: number,
+  replacedAssetIds?: Set<number>,
 ): Promise<any> => {
   const [owner, repo] = config.github_repository.split('/');
   const name = basename(path);
@@ -718,7 +719,9 @@ export const upload = async (
         1,
       );
       if (latestAsset) {
-        return await handleUploadedAsset(await uploadAsset(await prepare(latestAsset)));
+        const replacement = await prepare(latestAsset);
+        replacedAssetIds?.add(latestAsset.id);
+        return await handleUploadedAsset(await uploadAsset(replacement));
       }
     }
 
@@ -1056,20 +1059,46 @@ export const finalizeRelease = async (
  * @param config - Release configuration as specified by user
  * @param releaser - The GitHub API wrapper for release operations
  * @param release - The existing release to be checked
- * @param maxRetries - The maximum number of attempts
+ * @param uploadedAssetIds - Successful uploads still expected on the release
+ * @param maxRetries - The maximum number of attempts to get an initial listing
  */
 export const listReleaseAssets = async (
   config: Config,
   releaser: Releaser,
   release: Release,
+  uploadedAssetIds: ReadonlySet<number>,
   maxRetries: number = 3,
 ): Promise<Array<{ id: number; name: string; [key: string]: any }>> => {
   const [owner, repo] = config.github_repository.split('/');
-  return readWithBackoff(
-    () => releaser.listReleaseAssets({ owner, repo, release_id: release.id }),
+  const params = { owner, repo, release_id: release.id };
+  let assets = await readWithBackoff(
+    () => releaser.listReleaseAssets(params),
     maxRetries,
     'Listing release assets',
   );
+  const missingIds = (listing: ReadonlyArray<{ id: number }>) => {
+    const missing = new Set(uploadedAssetIds);
+    for (const asset of listing) missing.delete(asset.id);
+    return missing;
+  };
+  if (!missingIds(assets).size) return assets;
+
+  // Allow for eventual consistency without starting another round of request retries.
+  await sleep(1000);
+  let refreshStatus = 'after refresh';
+  try {
+    assets = await releaser.listReleaseAssets(params);
+  } catch {
+    refreshStatus = 'and the refresh failed';
+  }
+  const missing = missingIds(assets);
+  if (missing.size) {
+    console.warn(
+      `The asset listing for release ${release.id} is missing uploaded IDs ${[...missing].join(', ')} ${refreshStatus}. ` +
+        'These assets are omitted from the assets output. Verify the release and check for competing publishers.',
+    );
+  }
+  return assets;
 };
 
 /**

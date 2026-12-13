@@ -1,6 +1,7 @@
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { Config } from '../src/util';
 import type { Release } from '../src/github';
+import type * as GitHub from '../src/github';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -10,11 +11,10 @@ const mocks = vi.hoisted(() => ({
   GitHubReleaser: vi.fn(function () {
     return mocks.releaser;
   }),
-  releaser: { name: 'releaser' },
+  releaser: { listReleaseAssets: vi.fn() },
   release: vi.fn(),
   finalizeRelease: vi.fn(),
   upload: vi.fn(),
-  listReleaseAssets: vi.fn(),
   parseConfig: vi.fn(),
   isTag: vi.fn(),
   paths: vi.fn(),
@@ -29,12 +29,12 @@ vi.mock('@actions/core', () => ({
 
 vi.mock('@actions/github', () => ({ getOctokit: mocks.getOctokit }));
 
-vi.mock('../src/github', () => ({
+vi.mock('../src/github', async (importOriginal) => ({
+  ...(await importOriginal<typeof GitHub>()),
   GitHubReleaser: mocks.GitHubReleaser,
   release: mocks.release,
   finalizeRelease: mocks.finalizeRelease,
   upload: mocks.upload,
-  listReleaseAssets: mocks.listReleaseAssets,
 }));
 
 vi.mock('../src/util', async (importOriginal) => {
@@ -103,12 +103,13 @@ describe('run', () => {
     mocks.release.mockResolvedValue({ release: initialRelease, created: true });
     mocks.finalizeRelease.mockResolvedValue(finalizedRelease);
     mocks.upload.mockResolvedValue(undefined);
-    mocks.listReleaseAssets.mockResolvedValue([]);
+    mocks.releaser.listReleaseAssets.mockResolvedValue([]);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -195,7 +196,7 @@ describe('run', () => {
     };
     mocks.paths.mockReturnValue(['fixture/dist/action.zip']);
     mocks.upload.mockResolvedValue({ id: 7 });
-    mocks.listReleaseAssets.mockResolvedValue([{ id: 7, name: 'action.zip' }]);
+    mocks.releaser.listReleaseAssets.mockResolvedValue([{ id: 7, name: 'action.zip' }]);
 
     await run();
 
@@ -207,12 +208,17 @@ describe('run', () => {
       'fixture/dist/action.zip',
       initialRelease.assets,
       initialRelease.id,
+      expect.any(Set),
     );
   });
 
   it('starts uploads concurrently by default', async () => {
     config = { ...config, input_files: ['one.zip', 'two.zip'] };
     mocks.paths.mockReturnValue(['one.zip', 'two.zip']);
+    mocks.releaser.listReleaseAssets.mockResolvedValue([
+      { id: 1, name: 'one.zip' },
+      { id: 2, name: 'two.zip' },
+    ]);
     const first = deferred<{ id: number }>();
     const second = deferred<{ id: number }>();
     mocks.upload.mockImplementation((_config, _releaser, _url, path) =>
@@ -235,7 +241,7 @@ describe('run', () => {
     const pending = files.map(() => deferred<{ id: number } | null>());
     let started = 0;
     mocks.upload.mockImplementation(() => pending[started++].promise);
-    mocks.listReleaseAssets.mockResolvedValue([{ id: 7 }, { id: 1 }, { id: 9 }]);
+    mocks.releaser.listReleaseAssets.mockResolvedValue([{ id: 7 }, { id: 1 }, { id: 9 }]);
 
     const result = run();
     await nextTurn();
@@ -290,7 +296,7 @@ describe('run', () => {
     await result;
     expect(mocks.setFailed).toHaveBeenCalledExactlyOnceWith(message);
     expect(mocks.finalizeRelease).not.toHaveBeenCalled();
-    expect(mocks.listReleaseAssets).not.toHaveBeenCalled();
+    expect(mocks.releaser.listReleaseAssets).not.toHaveBeenCalled();
     expect(mocks.setOutput).not.toHaveBeenCalled();
   });
 
@@ -301,6 +307,10 @@ describe('run', () => {
       input_preserve_order: true,
     };
     mocks.paths.mockReturnValue(['one.zip', 'two.zip']);
+    mocks.releaser.listReleaseAssets.mockResolvedValue([
+      { id: 1, name: 'one.zip' },
+      { id: 2, name: 'two.zip' },
+    ]);
     const first = deferred<{ id: number }>();
     const second = deferred<{ id: number }>();
     mocks.upload.mockImplementation((_config, _releaser, _url, path) =>
@@ -329,6 +339,7 @@ describe('run', () => {
     mocks.paths.mockReturnValue(['asset.zip']);
     const pendingUpload = deferred<{ id: number }>();
     mocks.upload.mockReturnValue(pendingUpload.promise);
+    mocks.releaser.listReleaseAssets.mockResolvedValue([{ id: 7, name: 'asset.zip' }]);
 
     const result = run();
     await Promise.resolve();
@@ -372,7 +383,7 @@ describe('run', () => {
     mocks.paths.mockReturnValue(['nightly.zip']);
     mocks.upload.mockResolvedValue({ id: 9 });
     mocks.finalizeRelease.mockResolvedValue(publishedRelease);
-    mocks.listReleaseAssets.mockResolvedValue([{ id: 9, name: 'nightly.zip' }]);
+    mocks.releaser.listReleaseAssets.mockResolvedValue([{ id: 9, name: 'nightly.zip' }]);
 
     await run();
 
@@ -383,6 +394,7 @@ describe('run', () => {
       'nightly.zip',
       selectedRelease.assets,
       77,
+      expect.any(Set),
     );
     expect(mocks.finalizeRelease).toHaveBeenCalledWith(
       config,
@@ -390,7 +402,11 @@ describe('run', () => {
       selectedRelease,
       false,
     );
-    expect(mocks.listReleaseAssets).toHaveBeenCalledWith(config, mocks.releaser, publishedRelease);
+    expect(mocks.releaser.listReleaseAssets).toHaveBeenCalledWith({
+      owner: 'owner',
+      repo: 'repo',
+      release_id: publishedRelease.id,
+    });
     expect(mocks.setOutput).toHaveBeenCalledWith('id', '77');
     expect(mocks.setOutput).toHaveBeenCalledWith('url', publishedRelease.html_url);
   });
@@ -419,7 +435,7 @@ describe('run', () => {
       .mockResolvedValueOnce({ id: 7 })
       .mockResolvedValueOnce(null)
       .mockResolvedValueOnce({ id: 9 });
-    mocks.listReleaseAssets.mockResolvedValue([
+    mocks.releaser.listReleaseAssets.mockResolvedValue([
       { id: 1, name: 'existing.zip', uploader: { login: 'someone' } },
       { id: 7, name: 'one.zip', size: 10, uploader: { login: 'bot' } },
       { id: 9, name: 'two.zip', label: 'Two', uploader: null },
@@ -439,7 +455,12 @@ describe('run', () => {
       initialRelease,
       true,
     );
-    expect(mocks.listReleaseAssets).toHaveBeenCalledWith(config, mocks.releaser, finalizedRelease);
+    expect(mocks.releaser.listReleaseAssets).toHaveBeenCalledOnce();
+    expect(mocks.releaser.listReleaseAssets).toHaveBeenCalledWith({
+      owner: 'owner',
+      repo: 'repo',
+      release_id: finalizedRelease.id,
+    });
     expect(mocks.setOutput).toHaveBeenCalledWith('assets', [
       { id: 7, name: 'one.zip', size: 10 },
       { id: 9, name: 'two.zip', label: 'Two' },
@@ -456,10 +477,99 @@ describe('run', () => {
 
     await run();
 
-    expect(mocks.listReleaseAssets).not.toHaveBeenCalled();
+    expect(mocks.releaser.listReleaseAssets).not.toHaveBeenCalled();
     expect(mocks.setOutput).toHaveBeenCalledWith('assets', []);
   });
 
+  it('refreshes incomplete listings once and emits final URLs in API order', async () => {
+    vi.useFakeTimers();
+    config = { ...config, input_files: ['one.zip', 'skipped.zip', 'two.zip'] };
+    mocks.paths.mockReturnValue(config.input_files);
+    mocks.upload
+      .mockResolvedValueOnce({ id: 7, browser_download_url: 'draft-url' })
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: 9 });
+    const one = { id: 7, name: 'one.zip', browser_download_url: 'published-url' };
+    const two = { id: 9, name: 'two.zip' };
+    mocks.releaser.listReleaseAssets
+      .mockResolvedValueOnce([{ id: 7, name: 'one.zip' }])
+      .mockResolvedValueOnce([two, { id: 8, name: 'skipped.zip' }, { ...one, uploader: {} }]);
+
+    const result = run();
+    await vi.runAllTimersAsync();
+    await result;
+
+    expect(mocks.releaser.listReleaseAssets).toHaveBeenCalledTimes(2);
+    expect(mocks.setOutput).toHaveBeenCalledWith('assets', [two, one]);
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(mocks.setFailed).not.toHaveBeenCalled();
+  });
+
+  it.each(['still incomplete', 'unavailable'])(
+    'warns without substituting a same-name asset when the refresh is %s',
+    async (condition) => {
+      vi.useFakeTimers();
+      config = { ...config, input_files: ['one.zip', 'two.zip'] };
+      mocks.paths.mockReturnValue(config.input_files);
+      mocks.upload.mockResolvedValueOnce({ id: 7, name: 'one.zip' }).mockResolvedValueOnce({
+        id: 9,
+        name: 'two.zip',
+      });
+      const visible = { id: 7, name: 'one.zip' };
+      mocks.releaser.listReleaseAssets.mockResolvedValue([visible, { id: 10, name: 'two.zip' }]);
+      if (condition === 'unavailable') {
+        mocks.releaser.listReleaseAssets
+          .mockResolvedValueOnce([visible])
+          .mockRejectedValue(new Error('temporary failure'));
+      }
+
+      const result = run();
+      await vi.runAllTimersAsync();
+      await result;
+
+      expect(mocks.releaser.listReleaseAssets).toHaveBeenCalledTimes(2);
+      expect(mocks.setOutput).toHaveBeenCalledWith('assets', [visible]);
+      expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/release 42.*9.*verify/i));
+      expect(mocks.setFailed).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not refresh or report a same-run asset deliberately replaced after a conflict', async () => {
+    const { upload } = await vi.importActual<typeof GitHub>('../src/github');
+    const original = { id: 7, name: 'bar.txt' };
+    const replacement = { id: 9, name: 'bar.txt' };
+    const releaser = {
+      listReleaseAssets: vi.fn().mockResolvedValueOnce([original]).mockResolvedValue([replacement]),
+      deleteReleaseAsset: vi.fn().mockResolvedValue(undefined),
+      uploadReleaseAsset: vi
+        .fn()
+        .mockRejectedValueOnce({
+          status: 422,
+          response: { data: { errors: [{ code: 'already_exists' }] } },
+        })
+        .mockResolvedValueOnce({ status: 201, data: replacement }),
+    };
+    mocks.GitHubReleaser.mockImplementationOnce(function () {
+      return releaser;
+    });
+    config = {
+      ...config,
+      input_files: ['other/bar.txt', 'tests/data/foo/bar.txt'],
+      input_preserve_order: true,
+    };
+    mocks.paths.mockReturnValue(config.input_files);
+    mocks.upload.mockResolvedValueOnce(original).mockImplementationOnce(upload);
+
+    await run();
+
+    expect(releaser.deleteReleaseAsset).toHaveBeenCalledWith(
+      expect.objectContaining({ asset_id: 7 }),
+    );
+    expect(releaser.listReleaseAssets).toHaveBeenCalledTimes(2);
+    expect(mocks.setOutput).toHaveBeenCalledWith('assets', [replacement]);
+    expect(console.warn).not.toHaveBeenCalled();
+    expect(mocks.setFailed).not.toHaveBeenCalled();
+  });
   it.each([
     [new Error('release failed'), 'release failed'],
     ['release failed', 'release failed'],

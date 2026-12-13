@@ -37,6 +37,7 @@ export async function run(): Promise<void> {
           console.warn(`🤔 ${config.input_files} does not include a valid file.`);
         }
       }
+      const replacedAssetIds = new Set<number>();
       const url = uploadUrl(rel.upload_url);
       const limit = config.input_preserve_order ? 1 : MAX_CONCURRENT_UPLOADS;
       let next = 0;
@@ -45,7 +46,15 @@ export async function run(): Promise<void> {
         try {
           while (!failure && next < files.length) {
             const path = files[next++];
-            const asset = await upload(config, releaser, url, path, rel.assets, rel.id);
+            const asset = await upload(
+              config,
+              releaser,
+              url,
+              path,
+              rel.assets,
+              rel.id,
+              replacedAssetIds,
+            );
             if (asset?.id !== undefined) uploadedAssetIds.add(asset.id);
           }
         } catch (error) {
@@ -56,6 +65,7 @@ export async function run(): Promise<void> {
 
       await Promise.all(Array.from({ length: Math.min(limit, files.length) }, worker));
       if (failure) throw failure.error;
+      for (const id of replacedAssetIds) uploadedAssetIds.delete(id);
     }
 
     console.log('Finalizing release...');
@@ -66,7 +76,7 @@ export async function run(): Promise<void> {
     console.log('Getting assets list...');
     let assets: any[] = [];
     if (uploadedAssetIds.size > 0) {
-      const updatedAssets = await listReleaseAssets(config, releaser, rel);
+      const updatedAssets = await listReleaseAssets(config, releaser, rel, uploadedAssetIds);
       assets = updatedAssets
         .filter((asset) => uploadedAssetIds.has(asset.id))
         .map((asset) => {
