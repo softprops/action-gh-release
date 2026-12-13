@@ -16,9 +16,9 @@ Optimize for stability, reproducibility, and clear user value over broad rewrite
 ## Current Architecture
 
 - `src/main.ts` is the action bootstrap; `src/run.ts` orchestrates config parsing, validation, release creation/update, asset uploads, finalization, and outputs.
-- `src/github.ts` owns release semantics: lookup, create/update/finalize, asset upload, race handling, and GitHub API interaction.
-- `src/util.ts` owns parsing and path normalization.
-- Keep behavior-specific logic in `src/github.ts` or `src/util.ts`; avoid growing `src/main.ts` with ad-hoc feature branches.
+- `src/github.ts` owns release discovery, lifecycle and API adaptation. `src/metadata.ts` plans changes without filesystem or network access.
+- `src/assets.ts` reconciles assets and final output IDs. `src/upload-transport.ts` owns opened file handles and upload streams.
+- `src/api-errors.ts` inspects provider errors; `src/retry.ts` bounds retry decisions. `src/util.ts` parses inputs and normalizes paths.
 - Keep metadata preparation failures distinct from mutation failures. Reconcile ambiguous writes before considering a replay; never retry a consumed upload stream.
 - Validate local replacement readiness and the remote asset ID before deleting. Replacement is not atomic; preserve the single-publisher contract.
 
