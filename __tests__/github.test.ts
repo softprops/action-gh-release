@@ -90,21 +90,12 @@ describe('github', () => {
       assets: [],
     } as const;
 
-    const mockReleaser: Releaser = {
-      getRelease: unexpected('getRelease'),
+    const mockReleaser = createReleaser({
       getReleaseByTag: () => Promise.reject({ status: 404 }),
-      createRelease: () => Promise.reject('Not implemented'),
-      updateRelease: () => Promise.reject('Not implemented'),
-      finalizeRelease: () => Promise.reject('Not implemented'),
       releaseCandidatePages: async function* () {
         yield { data: [mockRelease] };
       },
-      listReleaseAssets: () => Promise.reject('Not implemented'),
-      deleteReleaseAsset: () => Promise.reject('Not implemented'),
-      deleteRelease: () => Promise.reject('Not implemented'),
-      updateReleaseAsset: () => Promise.reject('Not implemented'),
-      uploadReleaseAsset: () => Promise.reject('Not implemented'),
-    } as const;
+    });
 
     it('finds a release by tag using direct API lookup', async () => {
       const targetTag = 'v1.0.0';
@@ -275,12 +266,9 @@ describe('github', () => {
         getReleaseByTag: () => Promise.reject({ status: 500, message: 'Server error' }),
       };
 
-      try {
-        await findTagFromReleases(releaser, owner, repo, 'v1.0.0');
-        assert.fail('Expected an error to be thrown');
-      } catch (error) {
-        assert.strictEqual(error.status, 500);
-      }
+      await expect(findTagFromReleases(releaser, owner, repo, 'v1.0.0')).rejects.toMatchObject({
+        status: 500,
+      });
     });
 
     it('re-throws errors from the draft listing fallback', async () => {
@@ -2024,19 +2012,11 @@ describe('github', () => {
       const listReleaseAssets = vi.fn().mockResolvedValue([{ id: 99, name: 'release.txt' }]);
       const deleteReleaseAsset = vi.fn().mockResolvedValue(undefined);
 
-      const mockReleaser: Releaser = {
-        getRelease: unexpected('getRelease'),
-        getReleaseByTag: () => Promise.reject('Not implemented'),
-        createRelease: () => Promise.reject('Not implemented'),
-        updateRelease: () => Promise.reject('Not implemented'),
-        finalizeRelease: () => Promise.reject('Not implemented'),
-        releaseCandidatePages: async function* () {
-          throw new Error('Not implemented');
-        },
+      const mockReleaser = createReleaser({
         listReleaseAssets,
         deleteReleaseAsset,
         uploadReleaseAsset,
-      };
+      });
 
       const result = await upload(
         config,
@@ -2193,21 +2173,12 @@ describe('github', () => {
         data: { id: 123, name: 'default.config', label: '.config' },
       });
 
-      const mockReleaser: Releaser = {
-        getRelease: unexpected('getRelease'),
-        getReleaseByTag: () => Promise.reject('Not implemented'),
-        createRelease: () => Promise.reject('Not implemented'),
-        updateRelease: () => Promise.reject('Not implemented'),
-        finalizeRelease: () => Promise.reject('Not implemented'),
-        releaseCandidatePages: async function* () {
-          throw new Error('Not implemented');
-        },
+      const mockReleaser = createReleaser({
         listReleaseAssets,
         deleteReleaseAsset,
-        deleteRelease: () => Promise.reject('Not implemented'),
         updateReleaseAsset,
         uploadReleaseAsset,
-      };
+      });
 
       try {
         const result = await upload(
@@ -2277,9 +2248,8 @@ describe('github', () => {
       };
 
       let createAttempts = 0;
-      const mockReleaser: Releaser = {
-        getRelease: unexpected('getRelease'),
-        getReleaseByTag: ({ tag }) => {
+      const mockReleaser = createReleaser({
+        getReleaseByTag: () => {
           // First call returns 404 (release doesn't exist yet), subsequent calls find it
           if (createAttempts === 0) {
             return Promise.reject({ status: 404 });
@@ -2305,15 +2275,10 @@ describe('github', () => {
               assets: [],
             },
           }),
-        finalizeRelease: () => Promise.reject('Not implemented'),
         releaseCandidatePages: async function* () {
           yield { data: createAttempts > 0 ? [existingRelease] : [] };
         },
-        listReleaseAssets: () => Promise.reject('Not implemented'),
-        deleteReleaseAsset: () => Promise.reject('Not implemented'),
-        deleteRelease: () => Promise.reject('Not implemented'),
-        uploadReleaseAsset: () => Promise.reject('Not implemented'),
-      } as const;
+      });
 
       const resultPromise = release(config, mockReleaser, 2);
       await vi.advanceTimersByTimeAsync(1000);

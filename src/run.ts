@@ -1,7 +1,14 @@
 import { setFailed, setOutput } from '@actions/core';
 import { getOctokit } from '@actions/github';
 import { env } from 'process';
-import { GitHubReleaser, release, finalizeRelease, upload, listReleaseAssets } from './github';
+import {
+  GitHubReleaser,
+  release,
+  finalizeRelease,
+  upload,
+  listReleaseAssets,
+  type RemoteAsset,
+} from './github';
 import { errorMessage, isTag, parseConfig, paths, unmatchedPatterns, uploadUrl } from './util';
 
 const MAX_CONCURRENT_UPLOADS = 8;
@@ -74,7 +81,7 @@ export async function run(): Promise<void> {
     // Draft releases use temporary "untagged-..." URLs for assets.
     // URLs will be changed to correct ones once the release is published.
     console.log('Getting assets list...');
-    let assets: any[] = [];
+    let assets: RemoteAsset[] = [];
     if (uploadedAssetIds.size > 0) {
       const updatedAssets = await listReleaseAssets(config, releaser, rel, uploadedAssetIds);
       assets = updatedAssets
