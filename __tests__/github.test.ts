@@ -2,13 +2,12 @@ import {
   findTagFromReleases,
   finalizeRelease,
   GitHubReleaser,
-  listReleaseAssets,
-  mimeOrDefault,
   release,
   Release,
   Releaser,
-  upload,
 } from '../src/github';
+import { listReleaseAssets, upload } from '../src/assets';
+import { mimeOrDefault } from '../src/upload-transport';
 
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';

@@ -1,14 +1,8 @@
 import { setFailed, setOutput } from '@actions/core';
 import { getOctokit } from '@actions/github';
 import { env } from 'process';
-import {
-  GitHubReleaser,
-  release,
-  finalizeRelease,
-  upload,
-  listReleaseAssets,
-  type RemoteAsset,
-} from './github';
+import { GitHubReleaser, release, finalizeRelease, type RemoteAsset } from './github';
+import { upload, listReleaseAssets } from './assets';
 import { errorMessage, isTag, parseConfig, paths, unmatchedPatterns, uploadUrl } from './util';
 
 const MAX_CONCURRENT_UPLOADS = 8;

@@ -1,71 +1,24 @@
 import { GitHub } from '@actions/github/lib/utils';
-import { open, type FileHandle } from 'fs/promises';
-import { lookup } from 'mime-types';
-import { basename } from 'path';
-import { inspect } from 'node:util';
+import type { UploadBody } from './upload-transport';
+import { readWithBackoff, sleep, RetryExhaustedError, RetryFailure, withRetries } from './retry';
+import {
+  asRecord,
+  getErrorStatus,
+  getValidationErrors,
+  hasValidationErrorCode,
+} from './api-errors';
 import { planCreation, planUpdate } from './metadata';
-import { alignAssetName, Config, errorMessage, isTag, normalizeTagName, releaseBody } from './util';
+import { Config, errorMessage, isTag, normalizeTagName, releaseBody } from './util';
 
 type GitHub = InstanceType<typeof GitHub>;
 
-type UploadChunk = ArrayBuffer | Uint8Array<ArrayBufferLike>;
-type UploadBody = ReadableStream<Uint8Array<ArrayBufferLike>>;
-type UnknownRecord = Record<string, unknown>;
-
-const asRecord = (value: unknown): UnknownRecord | undefined =>
-  typeof value === 'object' && value !== null ? (value as UnknownRecord) : undefined;
-
-const getErrorStatus = (error: unknown): number | undefined => {
-  const errorRecord = asRecord(error);
-  if (typeof errorRecord?.status === 'number') {
-    return errorRecord.status;
-  }
-
-  const response = asRecord(errorRecord?.response);
-  return typeof response?.status === 'number' ? response.status : undefined;
-};
-
-const getResponseData = (error: unknown): UnknownRecord | undefined => {
-  const response = asRecord(asRecord(error)?.response);
-  return asRecord(response?.data);
-};
-
-const getErrorMessage = (error: unknown): string | undefined => {
-  const message = asRecord(error)?.message;
-  return typeof message === 'string' ? message : undefined;
-};
-
-const getRequestUrl = (error: unknown): string | undefined => {
-  const request = asRecord(asRecord(error)?.request);
-  return typeof request?.url === 'string' ? request.url : undefined;
-};
-
-const getValidationErrors = (error: unknown): unknown[] => {
-  const errors = getResponseData(error)?.errors;
-  return Array.isArray(errors) ? errors : [];
-};
-
-const hasValidationErrorCode = (error: unknown, code: string): boolean =>
-  asRecord(getValidationErrors(error)[0])?.code === code;
-
-const fileUploadStream = (fileHandle: FileHandle): UploadBody => {
-  const source = fileHandle.readableWebStream() as ReadableStream<UploadChunk>;
-  return source.pipeThrough(
-    new TransformStream<UploadChunk, Uint8Array<ArrayBufferLike>>({
-      transform(chunk, controller) {
-        controller.enqueue(chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk));
-      },
-    }),
-  );
-};
-
-export interface RemoteAsset extends UnknownRecord {
+export interface RemoteAsset extends Record<string, unknown> {
   id: number;
   name: string;
   label?: string | null;
 }
 
-type UploadResponse = { status: number; data: RemoteAsset };
+export type UploadResponse = { status: number; data: RemoteAsset };
 
 export interface Release {
   id: number;
@@ -189,7 +142,7 @@ const releaseCreation404Message = (
   return `GitHub returned 404 while creating the release. ${repositoryAccessGuidance(owner, repo)}${discussionGuidance} GitHub response: ${errorMessage(error)}`;
 };
 
-type AssetMatcher = (asset: { id: number; name: string; label?: string | null }) => boolean;
+export type AssetMatcher = (asset: RemoteAsset) => boolean;
 
 export interface Releaser {
   getRelease(params: {
@@ -501,334 +454,6 @@ export class GitHubReleaser implements Releaser {
   }
 }
 
-export const mimeOrDefault = (path: string): string => {
-  return lookup(path) || 'application/octet-stream';
-};
-
-const releaseAssetMatchesName = (name: string, asset: RemoteAsset): boolean =>
-  asset.name === name || asset.name === alignAssetName(name) || asset.label === name;
-
-const isReleaseAssetUpdateNotFound = (error: unknown): boolean => {
-  const errorStatus = getErrorStatus(error);
-  const requestUrl = getRequestUrl(error);
-  const message = getErrorMessage(error);
-  const isReleaseAssetRequest =
-    typeof requestUrl === 'string' &&
-    (/\/releases\/assets\//.test(requestUrl) || /\/releases\/\d+\/assets(?:\?|$)/.test(requestUrl));
-
-  return (
-    errorStatus === 404 &&
-    (isReleaseAssetRequest ||
-      (typeof message === 'string' && message.includes('update-a-release-asset')))
-  );
-};
-
-const isImmutableReleaseAssetUploadFailure = (error: unknown): boolean => {
-  const errorStatus = getErrorStatus(error);
-  const message = getResponseData(error)?.message ?? getErrorMessage(error);
-
-  return errorStatus === 422 && /immutable release/i.test(String(message));
-};
-
-const immutableReleaseAssetUploadMessage = (
-  name: string,
-  prerelease: boolean | undefined,
-): string =>
-  prerelease
-    ? `Cannot upload asset ${name} to an immutable release. GitHub only allows asset uploads before a release is published, but draft prereleases publish with the release.published event instead of release.prereleased. If you need prereleases with assets on an immutable-release repository, keep the release as a draft with draft: true, then publish it later from that draft and subscribe downstream workflows to release.published.`
-    : `Cannot upload asset ${name} to an immutable release. GitHub only allows asset uploads before a release is published, so upload assets to a draft release before you publish it.`;
-
-export const upload = async (
-  config: Config,
-  releaser: Releaser,
-  url: string,
-  path: string,
-  currentAssets: RemoteAsset[],
-  releaseId: number,
-  replacedAssetIds?: Set<number>,
-): Promise<RemoteAsset | null> => {
-  const [owner, repo] = config.github_repository.split('/');
-  const name = basename(path);
-  const currentAsset = currentAssets.find(
-    // GitHub can rewrite uploaded asset names, so compare against both the raw name
-    // GitHub returns and the restored label we set when available.
-    (currentAsset) => releaseAssetMatchesName(name, currentAsset),
-  );
-  if (currentAsset && config.input_overwrite_files === false) {
-    console.log(`Asset ${name} already exists and overwrite_files is false...`);
-    return null;
-  }
-  const mime = mimeOrDefault(path);
-  const endpoint = new URL(url);
-  endpoint.searchParams.append('name', name);
-  const findReleaseAsset = async (matches: AssetMatcher, attempts: number = 3) => {
-    if (releaseId === undefined) {
-      return undefined;
-    }
-
-    for (let attempt = 1; attempt <= attempts; attempt++) {
-      const latestAssets = await releaser.listReleaseAssets(
-        { owner, repo, release_id: releaseId },
-        matches,
-      );
-      const latestAsset = latestAssets.find(matches);
-      if (latestAsset) {
-        return latestAsset;
-      }
-
-      if (attempt < attempts) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
-    }
-
-    return undefined;
-  };
-  // Keep preparation and deletion errors out of POST recovery. A retry opens a fresh handle.
-  const prepare = async (previous?: { id: number }) => {
-    if (previous && (!Number.isSafeInteger(previous.id) || previous.id <= 0)) {
-      throw new Error(`Invalid release asset ID for ${name}; refusing to delete`);
-    }
-    const fh = await open(path);
-    try {
-      const info = await fh.stat();
-      if (!info.isFile()) throw new Error(`Not a regular file: ${path}`);
-      if (previous) {
-        console.log(`♻️ Deleting previously uploaded asset ${name}...`);
-        await releaser.deleteReleaseAsset({
-          owner,
-          repo,
-          release_id: releaseId,
-          asset_id: previous.id,
-        });
-      }
-      return { fh, size: info.size };
-    } catch (error) {
-      await fh.close();
-      throw error;
-    }
-  };
-  const uploadAsset = async ({ fh, size }: { fh: FileHandle; size: number }) => {
-    try {
-      console.log(`⬆️ Uploading ${name}...`);
-      return await releaser.uploadReleaseAsset({
-        url: endpoint.toString(),
-        size,
-        mime,
-        token: config.github_token,
-        data: fileUploadStream(fh),
-      });
-    } finally {
-      await fh.close();
-    }
-  };
-
-  const maybeRestoreAssetLabel = async (uploadedAsset: RemoteAsset) => {
-    if (!uploadedAsset.name || uploadedAsset.name === name || !uploadedAsset.id) {
-      return uploadedAsset;
-    }
-
-    console.log(`✏️ Restoring asset label to ${name}...`);
-
-    const updateAssetLabel = async (assetId: number) => {
-      const { data } = await releaser.updateReleaseAsset({
-        owner,
-        repo,
-        asset_id: assetId,
-        name: uploadedAsset.name,
-        label: name,
-      });
-      return data;
-    };
-
-    try {
-      return await updateAssetLabel(uploadedAsset.id);
-    } catch (error: unknown) {
-      const errorStatus = getErrorStatus(error);
-
-      if (errorStatus === 404 && releaseId !== undefined) {
-        try {
-          const latestAsset = await findReleaseAsset(
-            (currentAsset) =>
-              currentAsset.id === uploadedAsset.id || currentAsset.name === uploadedAsset.name,
-          );
-          if (latestAsset) {
-            return await updateAssetLabel(latestAsset.id);
-          }
-        } catch (refreshError) {
-          console.warn(`error refreshing release assets for ${name}: ${refreshError}`);
-        }
-      }
-
-      console.warn(`error updating release asset label for ${name}: ${error}`);
-      return uploadedAsset;
-    }
-  };
-
-  const handleUploadedAsset = async (resp: UploadResponse) => {
-    const json = resp.data;
-    if (resp.status !== 201) {
-      throw new Error(
-        `Failed to upload release asset ${name}. received status code ${
-          resp.status
-        }\n${json.message}\n${JSON.stringify(json.errors)}`,
-      );
-    }
-    const assetWithLabel = await maybeRestoreAssetLabel(json);
-    console.log(`✅ Uploaded ${name}`);
-    return assetWithLabel;
-  };
-
-  const prepared = await prepare(currentAsset);
-  try {
-    return await handleUploadedAsset(await uploadAsset(prepared));
-  } catch (error: unknown) {
-    const errorStatus = getErrorStatus(error);
-
-    if (isImmutableReleaseAssetUploadFailure(error)) {
-      throw new Error(immutableReleaseAssetUploadMessage(name, config.input_prerelease));
-    }
-
-    if (releaseId !== undefined && isReleaseAssetUpdateNotFound(error)) {
-      try {
-        const latestAsset = await findReleaseAsset((currentAsset) =>
-          releaseAssetMatchesName(name, currentAsset),
-        );
-        if (latestAsset) {
-          console.warn(
-            `error updating release asset metadata for ${name}: ${error}. Matching asset is present after refresh; continuing...`,
-          );
-          return latestAsset;
-        }
-      } catch (refreshError) {
-        console.warn(
-          `error refreshing release assets after metadata update failure: ${refreshError}`,
-        );
-      }
-    }
-
-    // Handle race conditions across concurrent workflows uploading the same asset.
-    if (
-      config.input_overwrite_files !== false &&
-      errorStatus === 422 &&
-      hasValidationErrorCode(error, 'already_exists') &&
-      releaseId !== undefined
-    ) {
-      console.log(
-        `⚠️ Asset ${name} already exists (race condition), refreshing assets and retrying once...`,
-      );
-      const latestAsset = await findReleaseAsset(
-        (currentAsset) => releaseAssetMatchesName(name, currentAsset),
-        1,
-      );
-      if (latestAsset) {
-        const replacement = await prepare(latestAsset);
-        replacedAssetIds?.add(latestAsset.id);
-        return await handleUploadedAsset(await uploadAsset(replacement));
-      }
-    }
-
-    throw error;
-  }
-};
-
-// Retry only explicitly selected reads. Never replay a stream or mutation through a client hook.
-function readDelay(error: unknown, attempt: number): number | undefined {
-  const status = getErrorStatus(error);
-  const headers = asRecord(asRecord(asRecord(error)?.response)?.headers);
-  const after = headers?.['retry-after'];
-  const exhausted = headers?.['x-ratelimit-remaining'] === '0';
-  const limited = status === 429 || (status === 403 && (exhausted || after !== undefined));
-  if (!limited && ![500, 502, 503, 504].includes(status ?? 0)) return;
-  const backoff = 250 * 2 ** (attempt - 1);
-  if (typeof after === 'string') {
-    const ms = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
-    return Number.isFinite(ms) ? Math.max(ms, backoff) : undefined;
-  }
-  if (exhausted) {
-    const reset = Number(headers?.['x-ratelimit-reset']) * 1000;
-    return Number.isFinite(reset) ? Math.max(reset - Date.now(), backoff) : undefined;
-  }
-  // Without server guidance, avoid hammering a secondary rate limit.
-  return limited ? undefined : backoff;
-}
-
-async function readWithBackoff<T>(
-  read: () => Promise<T>,
-  attempts = 3,
-  operation?: string,
-): Promise<T> {
-  const deadline = performance.now() + 10000;
-  let cause: unknown;
-  let count = 0;
-  while (count < attempts) {
-    count++;
-    try {
-      return await read();
-    } catch (error) {
-      cause = error;
-      const delay = readDelay(error, count);
-      if (delay === undefined) throw error;
-      if (count >= attempts || performance.now() + delay >= deadline) break;
-      await sleep(delay);
-      if (performance.now() >= deadline) break;
-    }
-  }
-  if (!operation) throw cause;
-  throw new RetryExhaustedError(operation, count, getErrorStatus(cause), cause);
-}
-
-// Only explicitly retryable failures enter the loop. Permanent errors propagate unchanged.
-class RetryFailure {
-  constructor(readonly cause: unknown) {}
-}
-
-class RetryExhaustedError extends Error {
-  constructor(
-    readonly operation: string,
-    readonly attempts: number,
-    readonly status: number | undefined,
-    cause: unknown,
-  ) {
-    const detail = status === undefined ? '' : ` (HTTP ${status})`;
-    super(`${operation} failed after ${attempts} attempt${attempts === 1 ? '' : 's'}${detail}.`, {
-      cause,
-    });
-    this.name = 'RetryExhaustedError';
-  }
-
-  // Node normally prints the entire cause, including Octokit request and response data.
-  [inspect.custom]() {
-    return this.stack;
-  }
-}
-
-async function withRetries<T>(
-  operation: string,
-  maxAttempts: number,
-  run: (remaining: number) => Promise<T | RetryFailure>,
-): Promise<T> {
-  let attempts = 0;
-  let cause: unknown;
-  let status: number | undefined;
-  while (attempts < maxAttempts) {
-    const result = await run(maxAttempts - attempts);
-    if (!(result instanceof RetryFailure)) return result;
-
-    attempts++;
-    cause = result.cause;
-    const code = getErrorStatus(cause);
-    status =
-      code !== undefined && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined;
-    if (attempts < maxAttempts) {
-      const detail = status === undefined ? '' : ` (HTTP ${status})`;
-      console.warn(
-        `${operation} failed${detail}; retrying (attempt ${attempts + 1}/${maxAttempts})`,
-      );
-    }
-  }
-  throw new RetryExhaustedError(operation, attempts, status, cause);
-}
-
 export const release = async (
   config: Config,
   releaser: Releaser,
@@ -982,54 +607,6 @@ export const finalizeRelease = async (
 };
 
 /**
- * Lists assets belonging to a release.
- *
- * @param config - Release configuration as specified by user
- * @param releaser - The GitHub API wrapper for release operations
- * @param release - The existing release to be checked
- * @param uploadedAssetIds - Successful uploads still expected on the release
- * @param maxRetries - The maximum number of attempts to get an initial listing
- */
-export const listReleaseAssets = async (
-  config: Config,
-  releaser: Releaser,
-  release: Release,
-  uploadedAssetIds: ReadonlySet<number>,
-  maxRetries: number = 3,
-): Promise<RemoteAsset[]> => {
-  const [owner, repo] = config.github_repository.split('/');
-  const params = { owner, repo, release_id: release.id };
-  let assets = await readWithBackoff(
-    () => releaser.listReleaseAssets(params),
-    maxRetries,
-    'Listing release assets',
-  );
-  const missingIds = (listing: ReadonlyArray<{ id: number }>) => {
-    const missing = new Set(uploadedAssetIds);
-    for (const asset of listing) missing.delete(asset.id);
-    return missing;
-  };
-  if (!missingIds(assets).size) return assets;
-
-  // Allow for eventual consistency without starting another round of request retries.
-  await sleep(1000);
-  let refreshStatus = 'after refresh';
-  try {
-    assets = await releaser.listReleaseAssets(params);
-  } catch {
-    refreshStatus = 'and the refresh failed';
-  }
-  const missing = missingIds(assets);
-  if (missing.size) {
-    console.warn(
-      `The asset listing for release ${release.id} is missing uploaded IDs ${[...missing].join(', ')} ${refreshStatus}. ` +
-        'These assets are omitted from the assets output. Verify the release and check for competing publishers.',
-    );
-  }
-  return assets;
-};
-
-/**
  * Finds a release by tag name.
  *
  * Uses the direct getReleaseByTag API for O(1) lookup. Because GitHub does not
@@ -1082,10 +659,6 @@ export async function findTagFromReleases(
 
 const CREATED_RELEASE_DISCOVERY_RETRY_DELAY_MS = 1000;
 const RECENT_RELEASE_SCAN_PAGES = 2;
-
-async function sleep(ms: number): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 async function recentReleasesByTag(
   releaser: Releaser,
