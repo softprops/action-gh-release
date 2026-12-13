@@ -237,6 +237,80 @@ describe('release asset upload transport', () => {
     },
   );
 
+  it.each(['ENOENT', 'EACCES'])(
+    'keeps the original asset when open fails with %s',
+    async (code) => {
+      const file = fixtures[0];
+      const releaser = new GitHubReleaser(getOctokit(config.github_token));
+      const remove = vi.spyOn(releaser, 'deleteReleaseAsset').mockResolvedValue(undefined);
+      openFile.mockRejectedValueOnce(Object.assign(new Error('open failed'), { code }));
+      await expect(
+        upload(
+          config,
+          releaser,
+          'https://example.invalid',
+          file.path,
+          [{ id: 9, name: file.name }],
+          1,
+        ),
+      ).rejects.toMatchObject({ code });
+      expect(remove).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([0, -1, 1.5, Number.NaN])('rejects an invalid replacement ID %s', async (id) => {
+    const file = fixtures[0];
+    const releaser = new GitHubReleaser(getOctokit(config.github_token));
+    const remove = vi.spyOn(releaser, 'deleteReleaseAsset').mockRejectedValue(new Error('deleted'));
+    await expect(
+      upload(config, releaser, 'https://example.invalid', file.path, [{ id, name: file.name }], 1),
+    ).rejects.toThrow('Invalid release asset ID');
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('closes the prepared handle and never posts when deletion fails', async () => {
+    const file = fixtures[0];
+    const releaser = new GitHubReleaser(getOctokit(config.github_token));
+    const failure = Object.assign(new Error('denied'), { status: 403 });
+    vi.spyOn(releaser, 'deleteReleaseAsset').mockRejectedValue(failure);
+    const post = vi.spyOn(releaser, 'uploadReleaseAsset');
+    openFile.mockClear();
+    await expect(
+      upload(
+        config,
+        releaser,
+        'https://example.invalid',
+        file.path,
+        [{ id: 9, name: file.name }],
+        1,
+      ),
+    ).rejects.toBe(failure);
+    expect(post).not.toHaveBeenCalled();
+    await expectLastFileHandleClosed();
+  });
+
+  it('propagates a failed replacement POST and closes the handle after deletion', async () => {
+    const file = fixtures[0];
+    const releaser = new GitHubReleaser(getOctokit(config.github_token));
+    const remove = vi.spyOn(releaser, 'deleteReleaseAsset').mockResolvedValue(undefined);
+    const { server, uploadUrl, receipts } = await startUploadServer(() => 500);
+    try {
+      await expect(
+        upload(config, releaser, uploadUrl, file.path, [{ id: 9, name: file.name }], 1),
+      ).rejects.toMatchObject({ status: 500 });
+      expect(remove).toHaveBeenCalledExactlyOnceWith({
+        owner: 'owner',
+        repo: 'repo',
+        release_id: 1,
+        asset_id: 9,
+      });
+      expect(receipts.map((receipt) => receipt.digest)).toEqual([file.digest]);
+      await expectLastFileHandleClosed();
+    } finally {
+      await closeServer(server);
+    }
+  });
+
   it('closes the file handle when the request fails', async () => {
     const fixture = fixtures[0];
     const { server, uploadUrl } = await startUploadServer(() => 500);

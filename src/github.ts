@@ -1,5 +1,4 @@
 import { GitHub } from '@actions/github/lib/utils';
-import { statSync } from 'fs';
 import { open, type FileHandle } from 'fs/promises';
 import { lookup } from 'mime-types';
 import { basename } from 'path';
@@ -57,12 +56,6 @@ const fileUploadStream = (fileHandle: FileHandle): UploadBody => {
     }),
   );
 };
-
-export interface ReleaseAsset {
-  name: string;
-  mime: string;
-  size: number;
-}
 
 export interface Release {
   id: number;
@@ -455,14 +448,6 @@ export class GitHubReleaser implements Releaser {
   }
 }
 
-export const asset = (path: string): ReleaseAsset => {
-  return {
-    name: basename(path),
-    mime: mimeOrDefault(path),
-    size: statSync(path).size,
-  };
-};
-
 export const mimeOrDefault = (path: string): string => {
   return lookup(path) || 'application/octet-stream';
 };
@@ -511,27 +496,17 @@ export const upload = async (
   releaseId: number,
 ): Promise<any> => {
   const [owner, repo] = config.github_repository.split('/');
-  const { name, mime, size } = asset(path);
+  const name = basename(path);
   const currentAsset = currentAssets.find(
     // GitHub can rewrite uploaded asset names, so compare against both the raw name
     // GitHub returns and the restored label we set when available.
     (currentAsset) => releaseAssetMatchesName(name, currentAsset),
   );
-  if (currentAsset) {
-    if (config.input_overwrite_files === false) {
-      console.log(`Asset ${name} already exists and overwrite_files is false...`);
-      return null;
-    } else {
-      console.log(`♻️ Deleting previously uploaded asset ${name}...`);
-      await releaser.deleteReleaseAsset({
-        asset_id: currentAsset.id || 1,
-        owner,
-        repo,
-        release_id: releaseId,
-      });
-    }
+  if (currentAsset && config.input_overwrite_files === false) {
+    console.log(`Asset ${name} already exists and overwrite_files is false...`);
+    return null;
   }
-  console.log(`⬆️ Uploading ${name}...`);
+  const mime = mimeOrDefault(path);
   const endpoint = new URL(url);
   endpoint.searchParams.append('name', name);
   const findReleaseAsset = async (
@@ -560,9 +535,33 @@ export const upload = async (
 
     return undefined;
   };
-  const uploadAsset = async () => {
+  // Keep preparation and deletion errors out of POST recovery. A retry opens a fresh handle.
+  const prepare = async (previous?: { id: number }) => {
+    if (previous && (!Number.isSafeInteger(previous.id) || previous.id <= 0)) {
+      throw new Error(`Invalid release asset ID for ${name}; refusing to delete`);
+    }
     const fh = await open(path);
     try {
+      const info = await fh.stat();
+      if (!info.isFile()) throw new Error(`Not a regular file: ${path}`);
+      if (previous) {
+        console.log(`♻️ Deleting previously uploaded asset ${name}...`);
+        await releaser.deleteReleaseAsset({
+          owner,
+          repo,
+          release_id: releaseId,
+          asset_id: previous.id,
+        });
+      }
+      return { fh, size: info.size };
+    } catch (error) {
+      await fh.close();
+      throw error;
+    }
+  };
+  const uploadAsset = async ({ fh, size }: { fh: FileHandle; size: number }) => {
+    try {
+      console.log(`⬆️ Uploading ${name}...`);
       return await releaser.uploadReleaseAsset({
         url: endpoint.toString(),
         size,
@@ -636,8 +635,9 @@ export const upload = async (
     return assetWithLabel;
   };
 
+  const prepared = await prepare(currentAsset);
   try {
-    return await handleUploadedAsset(await uploadAsset());
+    return await handleUploadedAsset(await uploadAsset(prepared));
   } catch (error: unknown) {
     const errorStatus = getErrorStatus(error);
 
@@ -682,13 +682,7 @@ export const upload = async (
         releaseAssetMatchesName(name, currentAsset),
       );
       if (latestAsset) {
-        await releaser.deleteReleaseAsset({
-          owner,
-          repo,
-          release_id: releaseId,
-          asset_id: latestAsset.id,
-        });
-        return await handleUploadedAsset(await uploadAsset());
+        return await handleUploadedAsset(await uploadAsset(await prepare(latestAsset)));
       }
     }
 
