@@ -23,11 +23,6 @@ export const getErrorMessage = (error: unknown): string | undefined => {
   return typeof message === 'string' ? message : undefined;
 };
 
-export const getRequestUrl = (error: unknown): string | undefined => {
-  const request = asRecord(asRecord(error)?.request);
-  return typeof request?.url === 'string' ? request.url : undefined;
-};
-
 export const getValidationErrors = (error: unknown): unknown[] => {
   const errors = getResponseData(error)?.errors;
   return Array.isArray(errors) ? errors : [];

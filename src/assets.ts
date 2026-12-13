@@ -4,7 +4,6 @@ import { alignAssetName, type Config } from './util';
 import {
   getErrorStatus,
   getErrorMessage,
-  getRequestUrl,
   getResponseData,
   hasValidationErrorCode,
 } from './api-errors';
@@ -12,21 +11,6 @@ import { readWithBackoff, sleep } from './retry';
 import { prepareFile, sendFile, mimeOrDefault } from './upload-transport';
 const releaseAssetMatchesName = (name: string, asset: RemoteAsset): boolean =>
   asset.name === name || asset.name === alignAssetName(name) || asset.label === name;
-
-const isReleaseAssetUpdateNotFound = (error: unknown): boolean => {
-  const errorStatus = getErrorStatus(error);
-  const requestUrl = getRequestUrl(error);
-  const message = getErrorMessage(error);
-  const isReleaseAssetRequest =
-    typeof requestUrl === 'string' &&
-    (/\/releases\/assets\//.test(requestUrl) || /\/releases\/\d+\/assets(?:\?|$)/.test(requestUrl));
-
-  return (
-    errorStatus === 404 &&
-    (isReleaseAssetRequest ||
-      (typeof message === 'string' && message.includes('update-a-release-asset')))
-  );
-};
 
 const isImmutableReleaseAssetUploadFailure = (error: unknown): boolean => {
   const errorStatus = getErrorStatus(error);
@@ -99,31 +83,27 @@ export const upload = async (
 
     console.log(`✏️ Restoring asset label to ${name}...`);
 
-    const updateAssetLabel = async (assetId: number) => {
+    const updateAssetLabel = async () => {
       const { data } = await releaser.updateReleaseAsset({
         owner,
         repo,
-        asset_id: assetId,
+        asset_id: uploadedAsset.id,
         name: uploadedAsset.name,
         label: name,
       });
-      return data;
+      return data.id === uploadedAsset.id ? data : uploadedAsset;
     };
 
     try {
-      return await updateAssetLabel(uploadedAsset.id);
+      return await updateAssetLabel();
     } catch (error: unknown) {
       const errorStatus = getErrorStatus(error);
 
       if (errorStatus === 404 && releaseId !== undefined) {
         try {
-          const latestAsset = await findReleaseAsset(
-            (currentAsset) =>
-              currentAsset.id === uploadedAsset.id || currentAsset.name === uploadedAsset.name,
-          );
-          if (latestAsset) {
-            return await updateAssetLabel(latestAsset.id);
-          }
+          // Only the POST receipt identifies the asset we may relabel.
+          const visible = await findReleaseAsset((asset) => asset.id === uploadedAsset.id);
+          if (visible) return await updateAssetLabel();
         } catch (refreshError) {
           console.warn(`error refreshing release assets for ${name}: ${refreshError}`);
         }
@@ -160,25 +140,8 @@ export const upload = async (
       throw new Error(immutableReleaseAssetUploadMessage(name, config.input_prerelease));
     }
 
-    if (releaseId !== undefined && isReleaseAssetUpdateNotFound(error)) {
-      try {
-        const latestAsset = await findReleaseAsset((currentAsset) =>
-          releaseAssetMatchesName(name, currentAsset),
-        );
-        if (latestAsset) {
-          console.warn(
-            `error updating release asset metadata for ${name}: ${error}. Matching asset is present after refresh; continuing...`,
-          );
-          return latestAsset;
-        }
-      } catch (refreshError) {
-        console.warn(
-          `error refreshing release assets after metadata update failure: ${refreshError}`,
-        );
-      }
-    }
-
-    // Handle race conditions across concurrent workflows uploading the same asset.
+    // A failed POST has no receipt. A same-name listing can be stale even
+    // with one publisher; it cannot establish that these bytes were uploaded.
     if (
       config.input_overwrite_files !== false &&
       errorStatus === 422 &&
