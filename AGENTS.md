@@ -21,6 +21,7 @@ Optimize for stability, reproducibility, and clear user value over broad rewrite
 - `src/api-errors.ts` inspects provider errors; `src/retry.ts` bounds retry decisions. `src/util.ts` parses inputs and normalizes paths.
 - Keep metadata preparation failures distinct from mutation failures. Reconcile ambiguous writes before considering a replay; never retry a consumed upload stream.
 - Validate local replacement readiness and the remote asset ID before deleting. Replacement is not atomic; preserve the single-publisher contract.
+- Only an upload receipt establishes asset identity. A name, label or equal digest does not. Never discard a confirmed digest mismatch on a later refresh.
 
 ## Bug-Fix Workflow
 
