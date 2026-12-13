@@ -19,6 +19,8 @@ Optimize for stability, reproducibility, and clear user value over broad rewrite
 - `src/github.ts` owns release semantics: lookup, create/update/finalize, asset upload, race handling, and GitHub API interaction.
 - `src/util.ts` owns parsing and path normalization.
 - Keep behavior-specific logic in `src/github.ts` or `src/util.ts`; avoid growing `src/main.ts` with ad-hoc feature branches.
+- Keep metadata preparation failures distinct from mutation failures. Reconcile ambiguous writes before considering a replay; never retry a consumed upload stream.
+- Validate local replacement readiness and the remote asset ID before deleting. Replacement is not atomic; preserve the single-publisher contract.
 
 ## Bug-Fix Workflow
 
@@ -59,6 +61,8 @@ For code changes, run:
 - `npm test`
 
 For runtime changes, test the committed bundle against the previous behavior and exact candidate SHA in [the consumer testbed](https://github.com/ruitest2/action-gh-release-test). Follow [RELEASE.md](RELEASE.md) for the full qualification gate. Keep run links and historical findings in the testbed's version journal, not here.
+
+Test actual HTTP requests and resulting state, not just callback configuration. Use the reviewed candidate gate on immutable upstream heads and requalify when head or base changes. Never run untrusted code with write credentials. Clean up only fixtures owned by the current run and verify their absence.
 
 ## Release and Triage Conventions
 
