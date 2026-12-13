@@ -2,6 +2,7 @@ import { GitHub } from '@actions/github/lib/utils';
 import { open, type FileHandle } from 'fs/promises';
 import { lookup } from 'mime-types';
 import { basename } from 'path';
+import { inspect } from 'node:util';
 import { alignAssetName, Config, errorMessage, isTag, normalizeTagName, releaseBody } from './util';
 
 type GitHub = InstanceType<typeof GitHub>;
@@ -690,16 +691,72 @@ export const upload = async (
   }
 };
 
+// Only explicitly retryable failures enter the loop. Permanent errors propagate unchanged.
+class RetryFailure {
+  constructor(readonly cause: unknown) {}
+}
+
+class RetryExhaustedError extends Error {
+  constructor(
+    readonly operation: string,
+    readonly attempts: number,
+    readonly status: number | undefined,
+    cause: unknown,
+  ) {
+    const detail = status === undefined ? '' : ` (HTTP ${status})`;
+    super(`${operation} failed after ${attempts} attempt${attempts === 1 ? '' : 's'}${detail}.`, {
+      cause,
+    });
+    this.name = 'RetryExhaustedError';
+  }
+
+  // Node normally prints the entire cause, including Octokit request and response data.
+  [inspect.custom]() {
+    return this.stack;
+  }
+}
+
+async function withRetries<T>(
+  operation: string,
+  maxAttempts: number,
+  run: (remaining: number) => Promise<T | RetryFailure>,
+): Promise<T> {
+  let attempts = 0;
+  let cause: unknown;
+  let status: number | undefined;
+  while (attempts < maxAttempts) {
+    const result = await run(maxAttempts - attempts);
+    if (!(result instanceof RetryFailure)) return result;
+
+    attempts++;
+    cause = result.cause;
+    const code = getErrorStatus(cause);
+    status =
+      code !== undefined && Number.isInteger(code) && code >= 100 && code <= 599 ? code : undefined;
+    if (attempts < maxAttempts) {
+      const detail = status === undefined ? '' : ` (HTTP ${status})`;
+      console.warn(
+        `${operation} failed${detail}; retrying (attempt ${attempts + 1}/${maxAttempts})`,
+      );
+    }
+  }
+  throw new RetryExhaustedError(operation, attempts, status, cause);
+}
+
 export const release = async (
   config: Config,
   releaser: Releaser,
   maxRetries: number = 3,
-): Promise<ReleaseResult> => {
-  if (maxRetries <= 0) {
-    console.log(`❌ Too many retries. Aborting...`);
-    throw new Error('Too many retries.');
-  }
+): Promise<ReleaseResult> =>
+  withRetries('Creating release', maxRetries, (remaining) =>
+    releaseAttempt(config, releaser, remaining),
+  );
 
+const releaseAttempt = async (
+  config: Config,
+  releaser: Releaser,
+  maxRetries: number,
+): Promise<ReleaseResult | RetryFailure> => {
   const [owner, repo] = config.github_repository.split('/');
   const tag =
     normalizeTagName(config.input_tag_name) ||
@@ -857,28 +914,24 @@ export const finalizeRelease = async (
     return release;
   }
 
-  if (maxRetries <= 0) {
-    console.log(`❌ Too many retries. Aborting...`);
-    throw new Error('Too many retries.');
-  }
-
   const [owner, repo] = config.github_repository.split('/');
-  try {
-    const { data } = await releaser.finalizeRelease({
-      owner,
-      repo,
-      release_id: release.id,
-      make_latest: config.input_make_latest,
-      discussion_category_name: config.input_discussion_category_name,
-    });
+  return withRetries('Finalizing release', maxRetries, async () => {
+    try {
+      const { data } = await releaser.finalizeRelease({
+        owner,
+        repo,
+        release_id: release.id,
+        make_latest: config.input_make_latest,
+        discussion_category_name: config.input_discussion_category_name,
+      });
 
-    return data;
-  } catch (error) {
-    console.warn(`error finalizing release: ${error}`);
+      return data;
+    } catch (error) {
+      if (!releaseWasCreated || !release.draft || !isTagCreationBlockedError(error)) {
+        return new RetryFailure(error);
+      }
 
-    if (releaseWasCreated && release.draft && isTagCreationBlockedError(error)) {
       let deleted = false;
-
       try {
         console.log(
           `🧹 Deleting draft release ${release.id} for tag ${release.tag_name} because tag creation is blocked by repository rules...`,
@@ -900,10 +953,7 @@ export const finalizeRelease = async (
         `Tag creation for ${release.tag_name} is blocked by repository rules. ${cleanupResult}`,
       );
     }
-
-    console.log(`retrying... (${maxRetries - 1} retries remaining)`);
-    return finalizeRelease(config, releaser, release, releaseWasCreated, maxRetries - 1);
-  }
+  });
 };
 
 /**
@@ -920,25 +970,14 @@ export const listReleaseAssets = async (
   release: Release,
   maxRetries: number = 3,
 ): Promise<Array<{ id: number; name: string; [key: string]: any }>> => {
-  if (maxRetries <= 0) {
-    console.log(`❌ Too many retries. Aborting...`);
-    throw new Error('Too many retries.');
-  }
-
   const [owner, repo] = config.github_repository.split('/');
-  try {
-    const assets = await releaser.listReleaseAssets({
-      owner,
-      repo,
-      release_id: release.id,
-    });
-
-    return assets;
-  } catch (error) {
-    console.warn(`error listing assets of release: ${error}`);
-    console.log(`retrying... (${maxRetries - 1} retries remaining)`);
-    return listReleaseAssets(config, releaser, release, maxRetries - 1);
-  }
+  return withRetries('Listing release assets', maxRetries, async () => {
+    try {
+      return await releaser.listReleaseAssets({ owner, repo, release_id: release.id });
+    } catch (error) {
+      return new RetryFailure(error);
+    }
+  });
 };
 
 /**
@@ -1144,7 +1183,7 @@ async function createRelease(
   generate_release_notes: boolean | undefined,
   maxRetries: number,
   previous_tag_name: string | undefined,
-): Promise<ReleaseResult> {
+): Promise<ReleaseResult | RetryFailure> {
   const tag_name = tag;
   const name = config.input_name || tag;
   const body = releaseBody(config);
@@ -1186,10 +1225,16 @@ async function createRelease(
     };
   } catch (error: unknown) {
     const errorStatus = getErrorStatus(error);
-    // presume a race with competing matrix runs
+    if (errorStatus === 422 && hasValidationErrorCode(error, 'already_exists')) {
+      console.log('⚠️ Release already exists (race condition detected).');
+      return new RetryFailure(error);
+    }
+    if (errorStatus !== 403 && errorStatus !== 404 && errorStatus !== 422) {
+      return new RetryFailure(error);
+    }
+
     console.log(`⚠️ GitHub release failed with status: ${errorStatus}`);
     console.log(errorMessage(error));
-
     switch (errorStatus) {
       case 403:
         console.log(
@@ -1203,21 +1248,9 @@ async function createRelease(
         throw new ReleaseCreationError(diagnostic, error);
 
       case 422:
-        // Check if this is a race condition with "already_exists" error
-        if (hasValidationErrorCode(error, 'already_exists')) {
-          console.log(
-            '⚠️ Release already exists (race condition detected), retrying to find and update existing release...',
-          );
-          // Don't throw - allow retry to find existing release
-        } else {
-          console.log('Skip retry - validation failed');
-          throw error;
-        }
-        break;
+        console.log('Skip retry - validation failed');
+        throw error;
     }
-
-    console.log(`retrying... (${maxRetries - 1} retries remaining)`);
-    return release(config, releaser, maxRetries - 1);
   }
 }
 
