@@ -23,21 +23,7 @@ export async function run(): Promise<void> {
       });
     }
 
-    const gh = getOctokit(config.github_token, {
-      throttle: {
-        onRateLimit: (retryAfter, options) => {
-          console.warn(`Request quota exhausted for request ${options.method} ${options.url}`);
-          if (options.request.retryCount === 0) {
-            console.log(`Retrying after ${retryAfter} seconds!`);
-            return true;
-          }
-        },
-        onAbuseLimit: (_retryAfter, options) => {
-          console.warn(`Abuse detected for request ${options.method} ${options.url}`);
-        },
-      },
-    });
-    const releaser = new GitHubReleaser(gh);
+    const releaser = new GitHubReleaser(getOctokit(config.github_token));
     const releaseResult = await release(config, releaser);
     let rel = releaseResult.release;
     const releaseWasCreated = releaseResult.created;

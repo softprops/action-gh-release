@@ -344,7 +344,7 @@ describe('github', () => {
       const assets = [{ id: 7, name: 'action.zip' }];
       const listReleaseAssetsSpy = vi
         .fn()
-        .mockRejectedValueOnce(new Error('temporary failure'))
+        .mockRejectedValueOnce({ status: 503 })
         .mockResolvedValueOnce(assets);
       const releaser = createReleaser({ listReleaseAssets: listReleaseAssetsSpy });
 
@@ -519,7 +519,7 @@ describe('github', () => {
           },
         });
         const found = findTagFromReleases(releaser, 'owner', 'repo', target.tag_name);
-        if (status === 404) await expect(found).resolves.toBe(target);
+        if (status === 404 || status === 500) await expect(found).resolves.toBe(target);
         else await expect(found).rejects.toBe(error);
       },
     );
@@ -1470,7 +1470,46 @@ describe('github', () => {
       },
     );
 
-    it('retries lookup and retains the final create failure without logging secrets', async () => {
+    it.each([true, false])(
+      'only accepts a matching draft after a lost POST (matches=%s)',
+      async (matches) => {
+        const draft = {
+          id: 24,
+          name: 'v1.0.0',
+          tag_name: 'v1.0.0',
+          draft: true,
+          prerelease: false,
+          body: matches ? 'expected' : 'other',
+          target_commitish: 'main',
+          assets: [],
+          upload_url: 'upload',
+          html_url: 'release',
+        };
+        let created = false;
+        const createRelease = vi.fn(async () => {
+          created = true;
+          throw { status: 500 };
+        });
+        const releaser = createReleaser({
+          getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
+          createRelease,
+          releaseCandidatePages: async function* () {
+            yield { data: created ? [draft] : [] };
+          },
+        });
+        const result = release(
+          { ...config, input_body: 'expected', input_target_commitish: 'main' },
+          releaser,
+          1,
+        );
+        if (matches) await expect(result).resolves.toEqual({ release: draft, created: false });
+        else await expect(result).rejects.toMatchObject({ status: 500 });
+        expect(createRelease).toHaveBeenCalledOnce();
+        expect(releaser.updateRelease).not.toHaveBeenCalled();
+      },
+    );
+
+    it('reconciles a lost response without repeating creation or logging secrets', async () => {
       vi.useFakeTimers();
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -1488,8 +1527,8 @@ describe('github', () => {
       await vi.runAllTimersAsync();
       const error = await pending;
       expect(error.cause).toBe(cause);
-      expect(error.message).toBe('Creating release failed after 2 attempts (HTTP 500).');
-      expect(createRelease).toHaveBeenCalledTimes(2);
+      expect(error.message).toBe('Creating release failed after 1 attempt (HTTP 500).');
+      expect(createRelease).toHaveBeenCalledTimes(1);
       expect(releaser.getReleaseByTag).toHaveBeenCalledTimes(2);
       expect(inspect([log.mock.calls, warn.mock.calls], { depth: null })).not.toContain(
         'private-message',
