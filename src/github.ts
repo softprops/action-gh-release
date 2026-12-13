@@ -251,7 +251,7 @@ export class GitHubReleaser implements Releaser {
     repo: string;
     release_id: number;
   }): Promise<{ data: Release }> {
-    return this.github.rest.repos.getRelease(params);
+    return readWithBackoff(() => this.github.rest.repos.getRelease(params));
   }
 
   getReleaseByTag(params: {
@@ -259,7 +259,7 @@ export class GitHubReleaser implements Releaser {
     repo: string;
     tag: string;
   }): Promise<{ data: Release }> {
-    return this.github.rest.repos.getReleaseByTag(params);
+    return readWithBackoff(() => this.github.rest.repos.getReleaseByTag(params));
   }
 
   async getReleaseNotes(params: ReleaseNotesParams): Promise<{
@@ -360,11 +360,9 @@ export class GitHubReleaser implements Releaser {
     do {
       let page: ReleaseMetadataPage;
       try {
-        page = await this.github.graphql<ReleaseMetadataPage>(releaseMetadataQuery, {
-          owner,
-          repo,
-          cursor,
-        });
+        page = await readWithBackoff(() =>
+          this.github.graphql<ReleaseMetadataPage>(releaseMetadataQuery, { owner, repo, cursor }),
+        );
       } catch (error) {
         // REST-compatible servers such as Gitea may have no GraphQL endpoint.
         if (cursor !== null || ![404, 405, 501].includes(getErrorStatus(error) ?? 0)) {
@@ -720,6 +718,52 @@ export const upload = async (
   }
 };
 
+// Retry only explicitly selected reads. Never replay a stream or mutation through a client hook.
+function readDelay(error: unknown, attempt: number): number | undefined {
+  const status = getErrorStatus(error);
+  const headers = asRecord(asRecord(asRecord(error)?.response)?.headers);
+  const after = headers?.['retry-after'];
+  const exhausted = headers?.['x-ratelimit-remaining'] === '0';
+  const limited = status === 429 || (status === 403 && (exhausted || after !== undefined));
+  if (!limited && ![500, 502, 503, 504].includes(status ?? 0)) return;
+  const backoff = 250 * 2 ** (attempt - 1);
+  if (typeof after === 'string') {
+    const ms = /^\d+$/.test(after) ? Number(after) * 1000 : Date.parse(after) - Date.now();
+    return Number.isFinite(ms) ? Math.max(ms, backoff) : undefined;
+  }
+  if (exhausted) {
+    const reset = Number(headers?.['x-ratelimit-reset']) * 1000;
+    return Number.isFinite(reset) ? Math.max(reset - Date.now(), backoff) : undefined;
+  }
+  // Without server guidance, avoid hammering a secondary rate limit.
+  return limited ? undefined : backoff;
+}
+
+async function readWithBackoff<T>(
+  read: () => Promise<T>,
+  attempts = 3,
+  operation?: string,
+): Promise<T> {
+  const deadline = performance.now() + 10000;
+  let cause: unknown;
+  let count = 0;
+  while (count < attempts) {
+    count++;
+    try {
+      return await read();
+    } catch (error) {
+      cause = error;
+      const delay = readDelay(error, count);
+      if (delay === undefined) throw error;
+      if (count >= attempts || performance.now() + delay >= deadline) break;
+      await sleep(delay);
+      if (performance.now() >= deadline) break;
+    }
+  }
+  if (!operation) throw cause;
+  throw new RetryExhaustedError(operation, count, getErrorStatus(cause), cause);
+}
+
 // Only explicitly retryable failures enter the loop. Permanent errors propagate unchanged.
 class RetryFailure {
   constructor(readonly cause: unknown) {}
@@ -956,7 +1000,8 @@ export const finalizeRelease = async (
   }
 
   const [owner, repo] = config.github_repository.split('/');
-  return withRetries('Finalizing release', maxRetries, async () => {
+  // An interrupted PATCH may already have published the draft. Do not replay it.
+  return withRetries('Finalizing release', Math.min(1, maxRetries), async () => {
     try {
       const { data } = await releaser.finalizeRelease({
         owner,
@@ -1012,13 +1057,11 @@ export const listReleaseAssets = async (
   maxRetries: number = 3,
 ): Promise<Array<{ id: number; name: string; [key: string]: any }>> => {
   const [owner, repo] = config.github_repository.split('/');
-  return withRetries('Listing release assets', maxRetries, async () => {
-    try {
-      return await releaser.listReleaseAssets({ owner, repo, release_id: release.id });
-    } catch (error) {
-      return new RetryFailure(error);
-    }
-  });
+  return readWithBackoff(
+    () => releaser.listReleaseAssets({ owner, repo, release_id: release.id }),
+    maxRetries,
+    'Listing release assets',
+  );
 };
 
 /**
@@ -1272,8 +1315,33 @@ async function createRelease(
       console.log('⚠️ Release already exists (race condition detected).');
       return new RetryFailure(error);
     }
+    if (errorStatus === 401 || errorStatus === 429) throw error;
     if (errorStatus !== 403 && errorStatus !== 404 && errorStatus !== 422) {
-      return new RetryFailure(error);
+      // A lost response does not authorize a second POST. Only accept a visible
+      // matching result; ownership is uncertain, so never clean it up as ours.
+      if (errorStatus !== undefined && errorStatus >= 500 && errorStatus < 600) {
+        const found = await findTagFromReleases(releaser, owner, repo, tag, maxRetries);
+        if (
+          found &&
+          found.tag_name === tag &&
+          found.name === name &&
+          found.draft === draft &&
+          found.prerelease === Boolean(prerelease) &&
+          !generate_release_notes &&
+          (found.body ?? '') === (body ?? '') &&
+          (!target_commitish || found.target_commitish === target_commitish) &&
+          !discussion_category_name &&
+          make_latest === undefined
+        ) {
+          return { release: found, created: false };
+        }
+      }
+      throw new RetryExhaustedError(
+        'Creating release',
+        1,
+        Number.isInteger(errorStatus) ? errorStatus : undefined,
+        error,
+      );
     }
 
     console.log(`⚠️ GitHub release failed with status: ${errorStatus}`);

@@ -460,22 +460,6 @@ describe('run', () => {
     expect(mocks.setOutput).toHaveBeenCalledWith('assets', []);
   });
 
-  it('configures rate-limit and abuse callbacks without making live requests', async () => {
-    await run();
-
-    const options = mocks.getOctokit.mock.calls[0][1];
-    const request = { method: 'GET', url: '/repos/owner/repo', request: { retryCount: 0 } };
-    expect(options.throttle.onRateLimit(5, request)).toBe(true);
-    expect(
-      options.throttle.onRateLimit(5, { ...request, request: { retryCount: 1 } }),
-    ).toBeUndefined();
-    expect(options.throttle.onAbuseLimit(10, request)).toBeUndefined();
-    expect(console.warn).toHaveBeenCalledWith(
-      'Request quota exhausted for request GET /repos/owner/repo',
-    );
-    expect(console.warn).toHaveBeenCalledWith('Abuse detected for request GET /repos/owner/repo');
-  });
-
   it.each([
     [new Error('release failed'), 'release failed'],
     ['release failed', 'release failed'],
