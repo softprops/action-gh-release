@@ -796,6 +796,35 @@ async function canonicalizeCreatedRelease(
   return createdRelease;
 }
 
+/**
+ * Applies this run's release metadata to a release adopted during duplicate
+ * cleanup. The adopted release was created outside this attempt, so its name
+ * and body can predate the current inputs; planUpdate keeps fields the user
+ * did not set unchanged.
+ */
+async function reconcileAdoptedRelease(
+  config: Config,
+  releaser: Releaser,
+  owner: string,
+  repo: string,
+  tag: string,
+  adopted: Release,
+): Promise<Release> {
+  const update = planUpdate(config, tag, releaseBody(config), adopted);
+  if (!update) {
+    return adopted;
+  }
+
+  console.log(
+    `↪️ Updating adopted release ${adopted.id} for tag ${tag} with the requested metadata...`,
+  );
+  const { data } = await releaser.updateRelease(
+    { owner, repo, release_id: adopted.id, ...update },
+    adopted.target_commitish,
+  );
+  return data;
+}
+
 async function createRelease(
   tag: string,
   config: Config,
@@ -823,7 +852,7 @@ async function createRelease(
   console.log(`👩‍🏭 Creating new GitHub release for tag ${tag_name}${commitMessage}...`);
   try {
     const createdRelease = await releaser.createRelease({ owner, repo, ...creation });
-    const canonicalRelease = await canonicalizeCreatedRelease(
+    let canonicalRelease = await canonicalizeCreatedRelease(
       releaser,
       owner,
       repo,
@@ -831,6 +860,16 @@ async function createRelease(
       createdRelease.data,
       maxRetries,
     );
+    if (canonicalRelease.id !== createdRelease.data.id) {
+      canonicalRelease = await reconcileAdoptedRelease(
+        config,
+        releaser,
+        owner,
+        repo,
+        tag_name,
+        canonicalRelease,
+      );
+    }
     return {
       release: canonicalRelease,
       created: canonicalRelease.id === createdRelease.data.id,

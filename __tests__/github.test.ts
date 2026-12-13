@@ -2583,6 +2583,106 @@ describe('github', () => {
       assert.equal(result.created, false);
       expect(deleteReleaseSpy).not.toHaveBeenCalled();
     });
+
+    it('applies the requested metadata to a stale release adopted during canonicalization', async () => {
+      const staleRelease: Release = {
+        id: 1,
+        upload_url: 'stale-upload',
+        html_url: 'stale-html',
+        tag_name: 'v1.0.0',
+        name: 'v1.0.0',
+        body: 'Version  of the ecommerce application.',
+        target_commitish: 'main',
+        draft: true,
+        prerelease: false,
+        assets: [],
+      };
+      const createdRelease: Release = { ...staleRelease, id: 2 };
+      const updatedRelease: Release = {
+        ...staleRelease,
+        name: '1.0.0',
+        body: 'Version 1.0.0 of the ecommerce application.',
+      };
+      let created = false;
+      const deleteRelease = vi.fn().mockResolvedValue(undefined);
+      const updateRelease = vi.fn(async () => ({ data: updatedRelease }));
+      const releaser = createReleaser({
+        // Draft releases stay invisible to getReleaseByTag for the whole run.
+        getReleaseByTag: vi.fn(() => Promise.reject({ status: 404 })),
+        createRelease: vi.fn(async () => {
+          created = true;
+          return { data: createdRelease };
+        }),
+        releaseCandidatePages: async function* () {
+          yield { data: created ? [staleRelease, createdRelease] : [] };
+        },
+        updateRelease,
+        deleteRelease,
+      });
+
+      const result = await release(
+        {
+          ...config,
+          input_name: '1.0.0',
+          input_body: 'Version 1.0.0 of the ecommerce application.',
+        },
+        releaser,
+        1,
+      );
+
+      expect(result).toEqual({ release: updatedRelease, created: false });
+      expect(updateRelease).toHaveBeenCalledWith(
+        expect.objectContaining({
+          owner: 'owner',
+          repo: 'repo',
+          release_id: staleRelease.id,
+          tag_name: 'v1.0.0',
+          name: '1.0.0',
+          body: 'Version 1.0.0 of the ecommerce application.',
+        }),
+        staleRelease.target_commitish,
+      );
+      expect(deleteRelease).toHaveBeenCalledWith({
+        owner: 'owner',
+        repo: 'repo',
+        release_id: createdRelease.id,
+      });
+    });
+
+    it('keeps an adopted release unchanged when the run sets no name or body', async () => {
+      const staleRelease: Release = {
+        id: 1,
+        upload_url: 'stale-upload',
+        html_url: 'stale-html',
+        tag_name: 'v1.0.0',
+        name: 'Manually authored title',
+        body: 'Manually authored notes',
+        target_commitish: 'main',
+        draft: true,
+        prerelease: false,
+        assets: [],
+      };
+      const createdRelease: Release = { ...staleRelease, id: 2, name: 'v1.0.0', body: undefined };
+      let created = false;
+      const updateRelease = vi.fn(async () => ({ data: staleRelease }));
+      const releaser = createReleaser({
+        // Draft releases stay invisible to getReleaseByTag for the whole run.
+        getReleaseByTag: vi.fn(() => Promise.reject({ status: 404 })),
+        createRelease: vi.fn(async () => {
+          created = true;
+          return { data: createdRelease };
+        }),
+        releaseCandidatePages: async function* () {
+          yield { data: created ? [staleRelease, createdRelease] : [] };
+        },
+        updateRelease,
+      });
+
+      const result = await release(config, releaser, 1);
+
+      expect(result).toEqual({ release: staleRelease, created: false });
+      expect(updateRelease).not.toHaveBeenCalled();
+    });
   });
 
   describe('upload', () => {
