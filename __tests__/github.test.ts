@@ -13,6 +13,7 @@ import {
 import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
+import { inspect } from 'node:util';
 import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
 const unexpected = (method: string) =>
@@ -349,14 +350,36 @@ describe('github', () => {
       expect(listReleaseAssetsSpy).toHaveBeenCalledTimes(2);
     });
 
-    it('stops after exhausting the configured attempts', async () => {
-      const listReleaseAssetsSpy = vi.fn().mockRejectedValue(new Error('persistent failure'));
-      const releaser = createReleaser({ listReleaseAssets: listReleaseAssetsSpy });
+    it('reports the last failure without exposing request or response details', async () => {
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const cause = Object.assign(new Error('private-message'), {
+        request: { headers: { authorization: 'Bearer private-token' } },
+        response: { status: 503, data: { message: 'private-body' } },
+      });
+      const list = vi.fn().mockRejectedValueOnce({ status: 500 }).mockRejectedValue(cause);
+      const releaser = createReleaser({ listReleaseAssets: list });
+      const error = await listReleaseAssets(config, releaser, releaseToInspect, 2).catch((e) => e);
 
-      await expect(listReleaseAssets(config, releaser, releaseToInspect, 2)).rejects.toThrow(
-        'Too many retries.',
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(error.cause).toBe(cause);
+      expect(error).toMatchObject({
+        message: 'Listing release assets failed after 2 attempts (HTTP 503).',
+        status: 503,
+        attempts: 2,
+      });
+      expect(inspect([error, log.mock.calls, warn.mock.calls], { depth: null })).not.toMatch(
+        /private-|authorization/i,
       );
-      expect(listReleaseAssetsSpy).toHaveBeenCalledTimes(2);
+      expect(JSON.stringify(error)).not.toContain('private-');
+    });
+
+    it('does not call the API with a zero attempt budget', async () => {
+      const releaser = createReleaser({});
+      await expect(listReleaseAssets(config, releaser, releaseToInspect, 0)).rejects.toThrow(
+        'Listing release assets failed after 0 attempts.',
+      );
+      expect(releaser.listReleaseAssets).not.toHaveBeenCalled();
     });
   });
 
@@ -1061,7 +1084,7 @@ describe('github', () => {
           false,
           1,
         ),
-      ).rejects.toThrow('Too many retries.');
+      ).rejects.toThrow('Finalizing release failed after 1 attempt (HTTP 422).');
 
       expect(finalizeReleaseSpy).toHaveBeenCalledTimes(1);
       expect(deleteReleaseSpy).not.toHaveBeenCalled();
@@ -1093,7 +1116,7 @@ describe('github', () => {
           true,
           1,
         ),
-      ).rejects.toThrow('Too many retries.');
+      ).rejects.toThrow('Finalizing release failed after 1 attempt (HTTP 422).');
 
       expect(finalizeReleaseSpy).toHaveBeenCalledOnce();
       expect(deleteReleaseSpy).not.toHaveBeenCalled();
@@ -1392,7 +1415,9 @@ describe('github', () => {
       ['a string', 'transport failed'],
       ['null', null],
       ['an arbitrary object', { reason: 'transport failed' }],
-      ['a nested response 500', { response: { status: 500 } }],
+      ['a malformed status', { status: NaN, response: null }],
+      ['a symbol', Symbol('private-value')],
+      ['a non-stringifiable object', Object.create(null)],
     ])(
       'retries unclassified release creation failures without secondary TypeErrors when the error is %s',
       async (_name, releaseError) => {
@@ -1405,10 +1430,39 @@ describe('github', () => {
           },
         });
 
-        await expect(release(config, releaser, 1)).rejects.toThrow('Too many retries.');
+        await expect(release(config, releaser, 1)).rejects.toMatchObject({
+          message: 'Creating release failed after 1 attempt.',
+          cause: releaseError,
+        });
         expect(createRelease).toHaveBeenCalledOnce();
       },
     );
+
+    it('retries lookup and retains the final create failure without logging secrets', async () => {
+      vi.useFakeTimers();
+      const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const cause = { message: 'private-message', response: { status: 500 } };
+      const createRelease = vi.fn().mockRejectedValue(cause);
+      const releaser = createReleaser({
+        getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
+        createRelease,
+        releaseCandidatePages: async function* () {
+          yield { data: [] };
+        },
+      });
+
+      const pending = release(config, releaser, 2).catch((e) => e);
+      await vi.runAllTimersAsync();
+      const error = await pending;
+      expect(error.cause).toBe(cause);
+      expect(error.message).toBe('Creating release failed after 2 attempts (HTTP 500).');
+      expect(createRelease).toHaveBeenCalledTimes(2);
+      expect(releaser.getReleaseByTag).toHaveBeenCalledTimes(2);
+      expect(inspect([log.mock.calls, warn.mock.calls], { depth: null })).not.toContain(
+        'private-message',
+      );
+    });
 
     it('passes previous_tag_name through when creating a release with generated notes', async () => {
       const createReleaseSpy = vi.fn(async () => ({
