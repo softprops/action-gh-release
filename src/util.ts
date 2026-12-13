@@ -10,7 +10,6 @@ export interface Config {
   // user provided
   input_name?: string;
   input_tag_name?: string;
-  input_repository?: string;
   input_body?: string;
   input_body_path?: string;
   input_files?: string[];

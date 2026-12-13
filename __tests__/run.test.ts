@@ -102,7 +102,7 @@ describe('run', () => {
     mocks.getOctokit.mockReturnValue({ name: 'octokit' });
     mocks.release.mockResolvedValue({ release: initialRelease, created: true });
     mocks.finalizeRelease.mockResolvedValue(finalizedRelease);
-    mocks.upload.mockResolvedValue(undefined);
+    mocks.upload.mockResolvedValue(null);
     mocks.releaser.listReleaseAssets.mockResolvedValue([]);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -437,8 +437,8 @@ describe('run', () => {
       .mockResolvedValueOnce({ id: 9 });
     mocks.releaser.listReleaseAssets.mockResolvedValue([
       { id: 1, name: 'existing.zip', uploader: { login: 'someone' } },
-      { id: 7, name: 'one.zip', size: 10, uploader: { login: 'bot' } },
-      { id: 9, name: 'two.zip', label: 'Two', uploader: null },
+      { id: 7, name: 'one.zip', size: 10, label: null, uploader: { login: 'bot' } },
+      { id: 9, name: 'two.zip', label: 'Two', extra: { checksum: 'abc' }, uploader: null },
     ]);
 
     await run();
@@ -462,8 +462,8 @@ describe('run', () => {
       release_id: finalizedRelease.id,
     });
     expect(mocks.setOutput).toHaveBeenCalledWith('assets', [
-      { id: 7, name: 'one.zip', size: 10 },
-      { id: 9, name: 'two.zip', label: 'Two' },
+      { id: 7, name: 'one.zip', size: 10, label: null },
+      { id: 9, name: 'two.zip', label: 'Two', extra: { checksum: 'abc' } },
     ]);
     expect(mocks.setOutput).toHaveBeenCalledWith('url', finalizedRelease.html_url);
     expect(mocks.setOutput).toHaveBeenCalledWith('id', '42');
@@ -473,7 +473,7 @@ describe('run', () => {
   it('outputs an empty asset list and skips refresh when no upload returns an ID', async () => {
     config = { ...config, input_files: ['skipped.zip'] };
     mocks.paths.mockReturnValue(['skipped.zip']);
-    mocks.upload.mockResolvedValue(undefined);
+    mocks.upload.mockResolvedValue(null);
 
     await run();
 

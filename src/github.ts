@@ -59,6 +59,14 @@ const fileUploadStream = (fileHandle: FileHandle): UploadBody => {
   );
 };
 
+export interface RemoteAsset extends UnknownRecord {
+  id: number;
+  name: string;
+  label?: string | null;
+}
+
+type UploadResponse = { status: number; data: RemoteAsset };
+
 export interface Release {
   id: number;
   upload_url: string;
@@ -69,7 +77,7 @@ export interface Release {
   target_commitish: string;
   draft: boolean;
   prerelease: boolean;
-  assets: Array<{ id: number; name: string; label?: string | null }>;
+  assets: RemoteAsset[];
 }
 
 export interface ReleaseResult {
@@ -215,7 +223,7 @@ export interface Releaser {
   listReleaseAssets(
     params: { owner: string; repo: string; release_id: number },
     firstMatch?: AssetMatcher,
-  ): Promise<Array<{ id: number; name: string; label?: string | null; [key: string]: any }>>;
+  ): Promise<RemoteAsset[]>;
 
   deleteReleaseAsset(params: {
     owner: string;
@@ -232,7 +240,7 @@ export interface Releaser {
     asset_id: number;
     name: string;
     label: string;
-  }): Promise<{ data: any }>;
+  }): Promise<{ data: RemoteAsset }>;
 
   uploadReleaseAsset(params: {
     url: string;
@@ -240,7 +248,7 @@ export interface Releaser {
     mime: string;
     token: string;
     data: UploadBody;
-  }): Promise<{ status: number; data: any }>;
+  }): Promise<UploadResponse>;
 }
 
 export class GitHubReleaser implements Releaser {
@@ -415,7 +423,7 @@ export class GitHubReleaser implements Releaser {
   async listReleaseAssets(
     params: { owner: string; repo: string; release_id: number },
     firstMatch?: AssetMatcher,
-  ): Promise<Array<{ id: number; name: string; label?: string | null; [key: string]: any }>> {
+  ): Promise<RemoteAsset[]> {
     const route = this.github.rest.repos.listReleaseAssets;
     const options = { ...params, per_page: 100 };
     if (!firstMatch) {
@@ -469,7 +477,7 @@ export class GitHubReleaser implements Releaser {
     asset_id: number;
     name: string;
     label: string;
-  }): Promise<{ data: any }> {
+  }): Promise<{ data: RemoteAsset }> {
     return await this.github.rest.repos.updateReleaseAsset(params);
   }
 
@@ -479,8 +487,8 @@ export class GitHubReleaser implements Releaser {
     mime: string;
     token: string;
     data: UploadBody;
-  }): Promise<{ status: number; data: any }> {
-    return this.github.request({
+  }): Promise<UploadResponse> {
+    return this.github.request<RemoteAsset>({
       method: 'POST',
       url: params.url,
       headers: {
@@ -497,10 +505,8 @@ export const mimeOrDefault = (path: string): string => {
   return lookup(path) || 'application/octet-stream';
 };
 
-const releaseAssetMatchesName = (
-  name: string,
-  asset: { name: string; label?: string | null },
-): boolean => asset.name === name || asset.name === alignAssetName(name) || asset.label === name;
+const releaseAssetMatchesName = (name: string, asset: RemoteAsset): boolean =>
+  asset.name === name || asset.name === alignAssetName(name) || asset.label === name;
 
 const isReleaseAssetUpdateNotFound = (error: unknown): boolean => {
   const errorStatus = getErrorStatus(error);
@@ -537,10 +543,10 @@ export const upload = async (
   releaser: Releaser,
   url: string,
   path: string,
-  currentAssets: Array<{ id: number; name: string; label?: string | null }>,
+  currentAssets: RemoteAsset[],
   releaseId: number,
   replacedAssetIds?: Set<number>,
-): Promise<any> => {
+): Promise<RemoteAsset | null> => {
   const [owner, repo] = config.github_repository.split('/');
   const name = basename(path);
   const currentAsset = currentAssets.find(
@@ -616,12 +622,7 @@ export const upload = async (
     }
   };
 
-  const maybeRestoreAssetLabel = async (uploadedAsset: {
-    id?: number;
-    name?: string;
-    label?: string | null;
-    [key: string]: any;
-  }) => {
+  const maybeRestoreAssetLabel = async (uploadedAsset: RemoteAsset) => {
     if (!uploadedAsset.name || uploadedAsset.name === name || !uploadedAsset.id) {
       return uploadedAsset;
     }
@@ -633,7 +634,7 @@ export const upload = async (
         owner,
         repo,
         asset_id: assetId,
-        name: uploadedAsset.name!,
+        name: uploadedAsset.name,
         label: name,
       });
       return data;
@@ -663,7 +664,7 @@ export const upload = async (
     }
   };
 
-  const handleUploadedAsset = async (resp: { status: number; data: any }) => {
+  const handleUploadedAsset = async (resp: UploadResponse) => {
     const json = resp.data;
     if (resp.status !== 201) {
       throw new Error(
@@ -995,7 +996,7 @@ export const listReleaseAssets = async (
   release: Release,
   uploadedAssetIds: ReadonlySet<number>,
   maxRetries: number = 3,
-): Promise<Array<{ id: number; name: string; [key: string]: any }>> => {
+): Promise<RemoteAsset[]> => {
   const [owner, repo] = config.github_repository.split('/');
   const params = { owner, repo, release_id: release.id };
   let assets = await readWithBackoff(
