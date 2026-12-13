@@ -264,6 +264,11 @@ require a release metadata update when its requested values are unchanged.
 Other edits also leave `target_commitish` out of the update unless it changes.
 If a requested metadata change is denied, the action fails before uploading.
 
+Up to eight files upload at once by default. This limits open files and memory
+use, but many small files on high-latency connections can take longer than in
+v3.0.6. Where practical, publish one checksum manifest instead of a separate
+checksum file per binary. `preserve_order: true` still uploads one file at a time.
+
 The action opens a replacement file before deleting the existing asset, but a
 failed upload can still leave it missing. Parallel uploads stop scheduling new
 files on failure and wait for active uploads to finish. Inspect the release
@@ -336,10 +341,10 @@ rather than inserting an expression directly into a shell script:
   run: printf '%s' "$RELEASE_BODY" > release-notes.md
 ```
 
-Large bodies can exceed the runner's environment variable limits. For large notes,
-fetch the release by `id` and write its body directly to a file instead. If you promote
-step outputs to job outputs, GitHub Actions limits them to 1 MB per job and 50 MB
-per workflow run, estimated using UTF-16.
+Large bodies can exceed the runner's environment variable limits. Promoting
+`assets` and `body` to job outputs counts their **combined** size toward GitHub's
+1 MB per job and 50 MB per workflow run limits, estimated using UTF-16.
+For large releases, pass just `id` and fetch the body directly into a file.
 
 #### environment variables
 
