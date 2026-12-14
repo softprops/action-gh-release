@@ -8,6 +8,7 @@ import {
   hasValidationErrorCode,
 } from './api-errors';
 import { planCreation, planUpdate } from './metadata';
+import { planReleaseAssets } from './assets';
 import { Config, errorMessage, isTag, normalizeTagName, releaseBody } from './util';
 
 type GitHub = InstanceType<typeof GitHub>;
@@ -31,6 +32,7 @@ export interface Release {
   draft: boolean;
   prerelease: boolean;
   assets: RemoteAsset[];
+  immutable?: boolean;
 }
 
 export interface ReleaseResult {
@@ -468,15 +470,17 @@ export const release = async (
   config: Config,
   releaser: Releaser,
   maxRetries: number = 3,
+  files: readonly string[] = [],
 ): Promise<ReleaseResult> =>
   withRetries('Creating release', maxRetries, (remaining) =>
-    releaseAttempt(config, releaser, remaining),
+    releaseAttempt(config, releaser, remaining, files),
   );
 
 const releaseAttempt = async (
   config: Config,
   releaser: Releaser,
   maxRetries: number,
+  files: readonly string[],
 ): Promise<ReleaseResult | RetryFailure> => {
   const [owner, repo] = config.github_repository.split('/');
   const tag =
@@ -515,6 +519,9 @@ const releaseAttempt = async (
       return { release: existingRelease, created: false };
     }
 
+    // Avoid applying unrelated metadata edits when the asset plan is already invalid.
+    const overwrite = config.input_overwrite_files !== false;
+    const planned = files.length ? planReleaseAssets(files, existingRelease, overwrite) : undefined;
     if (update.target_commitish !== existingRelease.target_commitish) {
       console.log(
         `Updating commit from "${existingRelease.target_commitish}" to "${update.target_commitish}"`,
@@ -524,8 +531,21 @@ const releaseAttempt = async (
       { owner, repo, release_id: existingRelease.id, ...update },
       existingRelease.target_commitish,
     );
+    if (planned) {
+      if (release.data.id !== existingRelease.id)
+        throw new Error('Release ID changed during metadata update');
+      const refreshed = planReleaseAssets(files, release.data, overwrite);
+      for (const file of files) {
+        if (planned.get(file)?.id !== refreshed.get(file)?.id) {
+          throw new Error(
+            `Release asset identity changed during metadata update: ${file}. Check the inventory before retrying.`,
+          );
+        }
+      }
+    }
     return {
-      release: release.data,
+      release:
+        existingRelease.immutable === true ? { ...release.data, immutable: true } : release.data,
       created: false,
     };
   } catch (error) {

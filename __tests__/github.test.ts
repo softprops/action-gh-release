@@ -1646,6 +1646,65 @@ describe('github', () => {
     };
     const floatingConfig = { ...config, github_ref: 'refs/heads/build', input_tag_name: 'latest' };
 
+    it('does not expand deletion authority from a metadata update response', async () => {
+      const releaser = createReleaser({
+        getReleaseByTag: vi.fn().mockResolvedValue({ data: floatingRelease }),
+        updateRelease: vi.fn().mockResolvedValue({
+          data: { ...floatingRelease, assets: [{ id: 99, name: 'asset.zip' }] },
+        }),
+      });
+      await expect(
+        release({ ...floatingConfig, input_name: 'changed' }, releaser, 1, ['asset.zip']),
+      ).rejects.toThrow(/asset identity changed/);
+      expect(releaser.deleteReleaseAsset).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['asset.zip', true],
+      ['missing.zip', false],
+    ] as const)(
+      'refuses an incompatible immutable asset %s before a title change',
+      async (file, overwrite) => {
+        const releaser = createReleaser({
+          getReleaseByTag: vi
+            .fn()
+            .mockResolvedValue({ data: { ...floatingRelease, immutable: true } }),
+        });
+        await expect(
+          release(
+            { ...floatingConfig, input_name: 'changed', input_overwrite_files: overwrite },
+            releaser,
+            1,
+            [file],
+          ),
+        ).rejects.toThrow(/immutable release/);
+        expect(releaser.updateRelease).not.toHaveBeenCalled();
+        expect(releaser.deleteReleaseAsset).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([[], ['asset.zip']].map((files) => ({ files })))(
+      'allows metadata-only changes with immutable skips: $files',
+      async ({ files }) => {
+        const releaser = createReleaser({
+          getReleaseByTag: vi
+            .fn()
+            .mockResolvedValue({ data: { ...floatingRelease, immutable: true } }),
+          updateRelease: vi
+            .fn()
+            .mockResolvedValue({ data: { ...floatingRelease, name: 'changed' } }),
+        });
+        const result = await release(
+          { ...floatingConfig, input_name: 'changed', input_overwrite_files: false },
+          releaser,
+          1,
+          files,
+        );
+        expect(result.release).toMatchObject({ immutable: true, name: 'changed' });
+        expect(releaser.updateRelease).toHaveBeenCalledOnce();
+      },
+    );
+
     it.each([true, false])('skips unchanged metadata on a release with draft=%s', async (draft) => {
       const existing = { ...floatingRelease, draft };
       const releaser = createReleaser({
