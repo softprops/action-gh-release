@@ -270,6 +270,14 @@ to overlap when the runner has enough resources. Larger files stream in
 bounded chunks. `preserve_order: true` uploads one file at a time in the
 original order regardless of size.
 
+Give each file a distinct release name, even with `preserve_order: true`.
+Overlapping patterns selecting the same path are fine. Different paths with
+the same basename or a known normalized name (for example `my file.zip`
+and `my.file.zip`) fail before release creation. An exact asset filename
+takes precedence over unrelated display labels. A label alone is not
+permission to delete. Resolve ambiguous names manually; an upload conflict
+never authorizes deleting another asset.
+
 The action opens a replacement file before deleting the existing asset, but a
 failed upload can still leave it missing. Parallel uploads stop scheduling new
 files on failure and wait for active uploads to finish. Inspect the release

@@ -79,27 +79,27 @@ describe('upload queue', () => {
     await result;
   });
 
-  it.each([false, true])(
-    'holds destructive capacity through the receipt (conflict: %s)',
-    async (conflict) => {
+  it.each([429, 422])(
+    'holds destructive capacity through a failed replacement POST (HTTP %i)',
+    async (status) => {
       const api = new GitHubReleaser(getOctokit('fixture'));
       const files = Array.from({ length: 24 }, (_, i) => join(dir, `${i}.txt`));
       await Promise.all(files.map((file) => writeFile(file, 'original')));
       const sizes = new Map(files.map((path) => [path, 8]));
       const assets = files.map((_, i) => ({ id: i + 1, name: `${i}.txt` }));
       const deleted = new Set<number>();
-      vi.spyOn(api, 'listReleaseAssets').mockResolvedValue(assets);
-      vi.spyOn(api, 'deleteReleaseAsset').mockImplementation(async ({ asset_id }) => {
-        deleted.add(asset_id);
-      });
+      const list = vi.spyOn(api, 'listReleaseAssets').mockResolvedValue(assets);
+      const remove = vi
+        .spyOn(api, 'deleteReleaseAsset')
+        .mockImplementation(async ({ asset_id }) => {
+          deleted.add(asset_id);
+        });
       const pending = Promise.withResolvers<never>();
       const ready = Promise.withResolvers<void>();
       let posted = 0;
       vi.spyOn(api, 'uploadReleaseAsset').mockImplementation(async ({ url }) => {
         const id = 1 + Number.parseInt(new URL(url).searchParams.get('name')!, 10);
-        if (!deleted.has(id)) {
-          throw { status: 422, response: { data: { errors: [{ code: 'already_exists' }] } } };
-        }
+        expect(deleted.has(id)).toBe(true);
         if (++posted === 8) ready.resolve();
         return pending.promise;
       });
@@ -108,26 +108,43 @@ describe('upload queue', () => {
         sizes,
         false,
         async (file, read) => {
-          await upload(
-            config,
-            api,
-            'https://example.invalid',
-            file,
-            conflict ? [] : assets,
-            1,
-            undefined,
-            read,
-          );
+          await upload(config, api, 'https://example.invalid', file, assets, 1, undefined, read);
         },
         Promise.resolve(24),
       );
-      await ready.promise;
-      pending.reject(Object.assign(new Error('throttled'), { status: 429 }));
-      await expect(result).rejects.toThrow('throttled');
+      await Promise.race([ready.promise, result]);
+      const failure =
+        status === 422
+          ? { status, response: { data: { errors: [{ code: 'already_exists' }] } } }
+          : Object.assign(new Error('throttled'), { status });
+      pending.reject(failure);
+      await expect(result).rejects.toBe(failure);
+      expect(list).not.toHaveBeenCalled();
+      expect(remove).toHaveBeenCalledTimes(8);
       expect(deleted.size).toBe(8);
       expect(posted).toBe(8);
     },
   );
+
+  it('does not convert a snapshot upload conflict into a destructive replacement', async () => {
+    const file = join(dir, 'shared.txt');
+    await writeFile(file, 'ours');
+    const api = new GitHubReleaser(getOctokit('fixture'));
+    const list = vi
+      .spyOn(api, 'listReleaseAssets')
+      .mockResolvedValue([{ id: 9, name: 'shared.txt' }]);
+    const remove = vi.spyOn(api, 'deleteReleaseAsset').mockResolvedValue(undefined);
+    const conflict = { status: 422, response: { data: { errors: [{ code: 'already_exists' }] } } };
+    const post = vi.spyOn(api, 'uploadReleaseAsset').mockRejectedValue(conflict);
+    await expect(
+      uploadQueue([file], new Map([[file, 4]]), false, async (path, read) => {
+        await upload(config, api, 'https://example.invalid', path, [], 1, undefined, read);
+      }),
+    ).rejects.toBe(conflict);
+    expect(post).toHaveBeenCalledOnce();
+    expect(list).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+  });
 
   it('keeps original order across size classes when ordered', async () => {
     const seen: string[] = [];

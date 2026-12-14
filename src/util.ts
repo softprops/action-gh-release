@@ -221,5 +221,6 @@ export const normalizeTagName = (tag: string | undefined): string | undefined =>
 };
 
 export const alignAssetName = (assetName: string): string => {
-  return assetName.replace(/ /g, '.');
+  const normalized = assetName.replace(/[ ()]/g, '.');
+  return assetName.startsWith('.') ? `default${normalized}` : normalized;
 };

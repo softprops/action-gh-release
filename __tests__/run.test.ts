@@ -1,5 +1,9 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import type { Config } from '../src/util';
+import type * as Util from '../src/util';
 import type { Release } from '../src/github';
 import type * as Assets from '../src/assets';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -41,7 +45,7 @@ vi.mock('../src/assets', async (importOriginal) => ({
 }));
 
 vi.mock('../src/util', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../src/util')>();
+  const actual = await importOriginal<typeof Util>();
   return {
     ...actual,
     parseConfig: mocks.parseConfig,
@@ -209,9 +213,9 @@ describe('run', () => {
       mocks.releaser,
       'https://uploads.example.test/releases/41/assets',
       'fixture/dist/action.zip',
-      initialRelease.assets,
+      undefined,
       initialRelease.id,
-      { replaced: expect.any(Set), digests: expect.any(Map) },
+      { digests: expect.any(Map) },
       undefined,
     );
   });
@@ -378,6 +382,10 @@ describe('run', () => {
       tag_name: 'nightly',
       name: 'nightly',
       prerelease: true,
+      assets: [
+        { id: 5, name: 'other.zip', label: 'nightly.zip' },
+        { id: 6, name: 'nightly.zip' },
+      ],
     };
     const publishedRelease: Release = {
       ...selectedRelease,
@@ -396,9 +404,9 @@ describe('run', () => {
       mocks.releaser,
       'https://uploads.example.test/releases/77/assets',
       'nightly.zip',
-      selectedRelease.assets,
+      selectedRelease.assets[1],
       77,
-      { replaced: expect.any(Set), digests: expect.any(Map) },
+      { digests: expect.any(Map) },
       undefined,
     );
     expect(mocks.finalizeRelease).toHaveBeenCalledWith(
@@ -610,45 +618,134 @@ describe('run', () => {
     },
   );
 
-  it('does not refresh or report a same-run asset deliberately replaced after a conflict', async () => {
+  it.each([
+    ['bar.txt', 'bar.txt', true],
+    ['bar.txt', 'bar.txt', false],
+    ['release notes.txt', 'release.notes.txt', false],
+    ['.config', 'default.config', true],
+  ] as const)(
+    'rejects local collisions between %s and %s before release mutation (ordered: %s)',
+    async (first, second, ordered) => {
+      const dir = await mkdtemp(join(tmpdir(), 'release-collision-'));
+      try {
+        await mkdir(join(dir, 'other'));
+        await writeFile(join(dir, first), 'first');
+        await writeFile(join(dir, 'other', second), 'second');
+        const { paths } = await vi.importActual<typeof Util>('../src/util');
+        mocks.paths.mockImplementation(paths);
+        config = {
+          ...config,
+          input_working_directory: dir,
+          input_files: [first, `other/${second}`],
+          input_preserve_order: ordered,
+        };
+
+        await run();
+
+        expect(mocks.setFailed).toHaveBeenCalledExactlyOnceWith(
+          expect.stringMatching(/collision|same release asset/i),
+        );
+        expect(mocks.release).not.toHaveBeenCalled();
+        expect(mocks.upload).not.toHaveBeenCalled();
+        expect(mocks.finalizeRelease).not.toHaveBeenCalled();
+        expect(mocks.setOutput).not.toHaveBeenCalled();
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('checks every remote match before starting an ordered replacement', async () => {
+    config = { ...config, input_files: ['one.zip', 'two.zip'], input_preserve_order: true };
+    mocks.paths.mockReturnValue(config.input_files);
+    mocks.release.mockResolvedValue({
+      release: {
+        ...initialRelease,
+        assets: [
+          { id: 1, name: 'one.zip' },
+          { id: 2, name: 'two.zip' },
+          { id: 3, name: 'two.zip' },
+        ],
+      },
+      created: false,
+    });
+
+    await run();
+
+    expect(mocks.setFailed).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/ambiguous/i));
+    expect(mocks.upload).not.toHaveBeenCalled();
+    expect(mocks.finalizeRelease).not.toHaveBeenCalled();
+    expect(mocks.setOutput).not.toHaveBeenCalled();
+  });
+
+  it('does not finalize a draft or refresh assets after a replacement conflict', async () => {
     const { upload } = await vi.importActual<typeof Assets>('../src/assets');
-    const original = { id: 7, name: 'bar.txt' };
-    const replacement = { id: 9, name: 'bar.txt' };
+    const conflict = Object.assign(new Error('already exists'), {
+      status: 422,
+      response: { data: { errors: [{ code: 'already_exists' }] } },
+    });
     const releaser = {
-      listReleaseAssets: vi.fn().mockResolvedValueOnce([original]).mockResolvedValue([replacement]),
+      listReleaseAssets: vi.fn().mockResolvedValue([{ id: 9, name: 'release.txt' }]),
       deleteReleaseAsset: vi.fn().mockResolvedValue(undefined),
-      uploadReleaseAsset: vi
-        .fn()
-        .mockRejectedValueOnce({
-          status: 422,
-          response: { data: { errors: [{ code: 'already_exists' }] } },
-        })
-        .mockImplementationOnce(async ({ data }) => {
-          await new Response(data).arrayBuffer();
-          return { status: 201, data: replacement };
-        }),
+      uploadReleaseAsset: vi.fn().mockRejectedValue(conflict),
     };
     mocks.GitHubReleaser.mockImplementationOnce(function () {
       return releaser;
     });
-    config = {
-      ...config,
-      input_files: ['other/bar.txt', 'tests/data/foo/bar.txt'],
-      input_preserve_order: true,
-    };
+    mocks.release.mockResolvedValue({
+      release: { ...initialRelease, assets: [{ id: 7, name: 'release.txt' }] },
+      created: false,
+    });
+    config = { ...config, input_files: ['__tests__/release.txt'] };
     mocks.paths.mockReturnValue(config.input_files);
-    mocks.upload.mockResolvedValueOnce(original).mockImplementationOnce(upload);
+    mocks.upload.mockImplementationOnce(upload);
 
     await run();
 
-    expect(releaser.deleteReleaseAsset).toHaveBeenCalledWith(
+    expect(releaser.deleteReleaseAsset).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ asset_id: 7 }),
     );
-    expect(releaser.listReleaseAssets).toHaveBeenCalledTimes(2);
-    expect(mocks.setOutput).toHaveBeenCalledWith('assets', [replacement]);
-    expect(console.warn).not.toHaveBeenCalled();
-    expect(mocks.setFailed).not.toHaveBeenCalled();
+    expect(releaser.uploadReleaseAsset).toHaveBeenCalledOnce();
+    expect(releaser.listReleaseAssets).not.toHaveBeenCalled();
+    expect(mocks.setFailed).toHaveBeenCalledExactlyOnceWith('already exists');
+    expect(mocks.finalizeRelease).not.toHaveBeenCalled();
+    expect(mocks.setOutput).not.toHaveBeenCalled();
   });
+
+  it('uploads overlapping ordered paths once each in first-match order', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'release-overlap-'));
+    try {
+      await writeFile(join(dir, 'b.txt'), 'first');
+      await writeFile(join(dir, 'a.txt'), 'second');
+      const { paths } = await vi.importActual<typeof Util>('../src/util');
+      mocks.paths.mockImplementation(paths);
+      config = {
+        ...config,
+        input_working_directory: dir,
+        input_files: ['b.txt', '*.txt', 'a.txt'],
+        input_preserve_order: true,
+      };
+      const receipts = [
+        { id: 7, name: 'b.txt' },
+        { id: 9, name: 'a.txt' },
+      ];
+      mocks.upload.mockResolvedValueOnce(receipts[0]).mockResolvedValueOnce(receipts[1]);
+      mocks.releaser.listReleaseAssets.mockResolvedValue(receipts);
+
+      await run();
+
+      expect(mocks.setFailed).not.toHaveBeenCalled();
+      expect(mocks.upload.mock.calls.map((call) => call[3])).toEqual([
+        join(dir, 'b.txt'),
+        join(dir, 'a.txt'),
+      ]);
+      expect(mocks.releaser.listReleaseAssets).toHaveBeenCalledOnce();
+      expect(mocks.setOutput).toHaveBeenCalledWith('assets', receipts);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     [new Error('release failed'), 'release failed'],
     ['release failed', 'release failed'],
