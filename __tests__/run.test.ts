@@ -461,6 +461,50 @@ describe('run', () => {
     expect(mocks.setOutput).toHaveBeenCalledWith('tag_name', 'stable');
   });
 
+  it('withholds outputs when publishing switches release IDs despite matching assets', async () => {
+    const asset = { id: 7, name: 'asset.zip' };
+    config = { ...config, input_files: [asset.name] };
+    mocks.paths.mockReturnValue(config.input_files);
+    mocks.upload.mockResolvedValue(asset);
+    mocks.releaser.listReleaseAssets.mockResolvedValue([asset]);
+    mocks.finalizeRelease.mockResolvedValue({ ...finalizedRelease, id: 42, assets: [asset] });
+
+    await run();
+
+    expect(mocks.setFailed).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/release ID changed/i),
+    );
+    expect(mocks.setOutput).not.toHaveBeenCalled();
+  });
+
+  it('stops ordered replacements when delayed inventory contradicts a digestless upload', async () => {
+    vi.useFakeTimers();
+    const assets = Array.from({ length: 9 }, (_, id) => ({ id: id + 1, name: `${id}.zip` }));
+    config = { ...config, input_files: assets.map(({ name }) => name), input_preserve_order: true };
+    mocks.paths.mockReturnValue(config.input_files);
+    mocks.release.mockResolvedValue({ release: { ...initialRelease, assets }, created: false });
+    const receipt = { id: 101, name: assets[0].name };
+    mocks.upload.mockImplementation(async (_config, _api, _url, _path, _target, _id, receipts) => {
+      receipts.digests.set(receipt.id, `sha256:${'a'.repeat(64)}`);
+      return receipt;
+    });
+    mocks.releaser.listReleaseAssets
+      .mockResolvedValueOnce(assets)
+      .mockResolvedValue([{ ...receipt, digest: `sha256:${'b'.repeat(64)}` }]);
+
+    const pending = run();
+    await vi.runAllTimersAsync();
+    await pending;
+
+    expect(mocks.upload).toHaveBeenCalledOnce();
+    expect(mocks.releaser.listReleaseAssets).toHaveBeenCalledTimes(2);
+    expect(mocks.setFailed).toHaveBeenCalledExactlyOnceWith(
+      expect.stringMatching(/SHA-256 mismatch.*101/),
+    );
+    expect(mocks.finalizeRelease).not.toHaveBeenCalled();
+    expect(mocks.setOutput).not.toHaveBeenCalled();
+  });
+
   it('withholds outputs if the final asset refresh fails', async () => {
     config = { ...config, input_files: ['asset.zip'] };
     mocks.paths.mockReturnValue(['asset.zip']);
