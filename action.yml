@@ -31,7 +31,7 @@ inputs:
     description: "Base directory to resolve 'files' globs against. Defaults to the workspace root used by the action step."
     required: false
   overwrite_files:
-    description: "Overwrite existing files with the same name. Defaults to true. Conflicting local names and ambiguous replacement targets fail. A display label alone never authorizes deletion. Immutable releases allow skipping existing assets, not adding or replacing them. Replacement is not atomic. Upload IDs and available SHA-256 digests are checked before publishing a draft."
+    description: "Overwrite existing files with the same name. Defaults to true. Conflicting local names and ambiguous replacement targets fail. A display label alone never authorizes deletion. Immutable releases allow skipping existing assets, not adding or replacing them. Up to eight replacements can be unresolved per invocation; there is no rollback. Upload IDs and available SHA-256 digests are checked before publishing a draft."
     required: false
     default: 'true'
   fail_on_unmatched_files:
