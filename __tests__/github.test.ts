@@ -1526,16 +1526,23 @@ describe('github', () => {
       },
     );
 
-    it.each([true, false])(
-      'only accepts a matching draft after a lost POST (matches=%s)',
-      async (matches) => {
+    it.each([
+      ['matching draft', {}, true],
+      ['different body', { input_body: 'other' }, false],
+      ['different target', { input_target_commitish: 'other' }, false],
+      ['generated notes', { input_generate_release_notes: true }, false],
+      ['discussion creation', { input_discussion_category_name: 'Announcements' }, false],
+      ['latest selection', { input_make_latest: 'false' }, false],
+    ] as const)(
+      'reconciles a lost POST only with verifiable evidence: %s',
+      async (_scenario, inputs, matches) => {
         const draft = {
           id: 24,
           name: 'v1.0.0',
           tag_name: 'v1.0.0',
           draft: true,
           prerelease: false,
-          body: matches ? 'expected' : 'other',
+          body: 'expected',
           target_commitish: 'main',
           assets: [],
           upload_url: 'upload',
@@ -1554,7 +1561,7 @@ describe('github', () => {
           },
         });
         const result = release(
-          { ...config, input_body: 'expected', input_target_commitish: 'main' },
+          { ...config, input_body: 'expected', input_target_commitish: 'main', ...inputs },
           releaser,
           1,
         );
@@ -1562,6 +1569,7 @@ describe('github', () => {
         else await expect(result).rejects.toMatchObject({ status: 500 });
         expect(createRelease).toHaveBeenCalledOnce();
         expect(releaser.updateRelease).not.toHaveBeenCalled();
+        expect(releaser.deleteRelease).not.toHaveBeenCalled();
       },
     );
 
@@ -1645,6 +1653,29 @@ describe('github', () => {
       assets: [{ id: 5, name: 'asset.zip' }],
     };
     const floatingConfig = { ...config, github_ref: 'refs/heads/build', input_tag_name: 'latest' };
+
+    it.each([
+      ['a different release', { id: 74 }, /release ID changed/i],
+      ['newly immutable assets', { immutable: true }, /immutable release/i],
+      [
+        'an ID shared by two names',
+        { assets: [...floatingRelease.assets, { id: 5, name: 'other.zip' }] },
+        /ambiguous/i,
+      ],
+    ] as const)(
+      'rejects a metadata response with %s before replacement',
+      async (_, change, error) => {
+        const releaser = createReleaser({
+          getReleaseByTag: vi.fn().mockResolvedValue({ data: floatingRelease }),
+          updateRelease: vi.fn().mockResolvedValue({ data: { ...floatingRelease, ...change } }),
+        });
+        await expect(
+          release({ ...floatingConfig, input_name: 'changed' }, releaser, 1, ['asset.zip']),
+        ).rejects.toThrow(error);
+        expect(releaser.createRelease).not.toHaveBeenCalled();
+        expect(releaser.deleteReleaseAsset).not.toHaveBeenCalled();
+      },
+    );
 
     it('does not expand deletion authority from a metadata update response', async () => {
       const releaser = createReleaser({
@@ -2485,6 +2516,28 @@ describe('github', () => {
       expect(deleteRelease).not.toHaveBeenCalled();
     });
 
+    it('prefers a published peer after an empty post-create scan without deleting a populated draft', async () => {
+      vi.useFakeTimers();
+      const draft = { ...floatingRelease, id: 11, tag_name: 'v1.0.0', draft: true, assets: [] };
+      const published = { ...draft, id: 12, draft: false };
+      const populated = { ...draft, assets: [{ id: 5, name: 'peer.zip' }] };
+      const createRelease = vi.fn().mockResolvedValue({ data: draft });
+      let postCreateScans = 0;
+      const releaser = createReleaser({
+        createRelease,
+        getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
+        releaseCandidatePages: async function* () {
+          const visible = createRelease.mock.calls.length && ++postCreateScans > 1;
+          yield { data: visible ? [populated, published] : [] };
+        },
+      });
+      const pending = release(config, releaser, 2);
+      await vi.runAllTimersAsync();
+      await expect(pending).resolves.toEqual({ release: published, created: false });
+      expect(createRelease).toHaveBeenCalledOnce();
+      expect(releaser.deleteRelease).not.toHaveBeenCalled();
+    });
+
     it('falls back to recent releases when tag lookup still lags after create', async () => {
       const canonicalRelease: Release = {
         id: 1,
@@ -2746,6 +2799,74 @@ describe('github', () => {
           id === 1 ? [1, 1] : [1],
         );
         expect(result).toEqual(id === 1 ? { ...receipt, label: 'release notes.txt' } : receipt);
+      },
+    );
+
+    it('reserves an upload ID while its label is pending and rejects reuse by a peer', async () => {
+      const receipts = { originals: new Set<number>(), digests: new Map<number, string>() };
+      const patch = Promise.withResolvers<{ data: { id: number; name: string } }>();
+      const started = Promise.withResolvers<void>();
+      const first = { id: 7, name: 'default.config' };
+      const releaser = createReleaser({
+        uploadReleaseAsset: vi
+          .fn()
+          .mockResolvedValueOnce({ status: 201, data: first })
+          .mockResolvedValueOnce({ status: 201, data: { id: 7, name: 'peer.zip' } }),
+        updateReleaseAsset: async () => {
+          started.resolve();
+          return patch.promise;
+        },
+      });
+      const send = (path: string) =>
+        upload(config, releaser, 'https://uploads.example.test', path, [], 1, receipts, async () =>
+          Buffer.from(path),
+        );
+      const pending = send('.config');
+      await Promise.race([started.promise, pending]);
+      try {
+        await expect(send('peer.zip')).rejects.toThrow(/invalid upload receipt/i);
+      } finally {
+        patch.resolve({ data: first });
+      }
+      expect(await pending).toEqual({ ...first, size: 7 });
+      expect(releaser.deleteReleaseAsset).not.toHaveBeenCalled();
+    });
+
+    it.each(['unavailable listing', 'failed retry', 'digest mismatch'])(
+      'keeps label repair optional but not content verification after a 404: %s',
+      async (scenario) => {
+        const asset = { id: 8, name: 'default.config' };
+        const list = vi.fn().mockResolvedValue([
+          {
+            ...asset,
+            digest: scenario === 'digest mismatch' ? `sha256:${'0'.repeat(64)}` : null,
+          },
+        ]);
+        if (scenario === 'unavailable listing') list.mockRejectedValue(new Error('unavailable'));
+        const update = vi
+          .fn()
+          .mockRejectedValueOnce({ status: 404 })
+          .mockRejectedValue({ status: 500 });
+        const releaser = createReleaser({
+          uploadReleaseAsset: acceptedUpload(asset),
+          listReleaseAssets: list,
+          updateReleaseAsset: update,
+        });
+        const result = upload(
+          config,
+          releaser,
+          'https://uploads.example.test',
+          '.config',
+          [],
+          1,
+          undefined,
+          async () => Buffer.from('content'),
+        );
+        if (scenario === 'digest mismatch')
+          await expect(result).rejects.toThrow(/SHA-256 mismatch/);
+        else await expect(result).resolves.toEqual(asset);
+        expect(update).toHaveBeenCalledTimes(scenario === 'failed retry' ? 2 : 1);
+        expect(releaser.deleteReleaseAsset).not.toHaveBeenCalled();
       },
     );
 

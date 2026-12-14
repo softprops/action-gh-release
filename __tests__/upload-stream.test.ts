@@ -8,6 +8,7 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GitHubReleaser } from '../src/github';
+import { ReplacementGate } from '../src/replacement';
 import { upload } from '../src/assets';
 import type { Config } from '../src/util';
 
@@ -532,7 +533,58 @@ describe('release asset upload transport', () => {
     },
   );
 
-  it('falls back to the release-scoped delete route through the real Octokit request path', async () => {
+  it('repairs a normalized label only on the uploaded ID found on a later page', async () => {
+    const asset = { id: 31, name: 'default.config' };
+    const patches: string[] = [];
+    const pages: number[] = [];
+    const server = createServer(async (req, res) => {
+      const url = new URL(req.url!, `http://${req.headers.host}`);
+      for await (const _chunk of req) {
+        // Drain the upload or PATCH body before replying.
+      }
+      res.setHeader('content-type', 'application/json');
+      if (req.method === 'POST') {
+        res.writeHead(201).end(JSON.stringify(asset));
+      } else if (req.method === 'PATCH') {
+        patches.push(url.pathname);
+        if (patches.length === 1) res.writeHead(404).end('{"message":"not visible"}');
+        else res.end(JSON.stringify({ ...asset, label: '.config' }));
+      } else {
+        const page = Number(url.searchParams.get('page') ?? 1);
+        pages.push(page);
+        if (page < 3) {
+          url.searchParams.set('page', String(page + 1));
+          res.setHeader('Link', `<${url}>; rel="next"`);
+        }
+        res.end(JSON.stringify([page === 2 ? asset : { ...asset, id: 32, label: '.config' }]));
+      }
+    });
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const gate = new ReplacementGate();
+      const api = new GitHubReleaser(getOctokit(config.github_token, { baseUrl }), gate);
+      const result = await upload(
+        config,
+        api,
+        `${baseUrl}/assets`,
+        '.config',
+        [],
+        1,
+        undefined,
+        async () => Buffer.from('config'),
+      );
+      expect(result).toEqual({ ...asset, label: '.config' });
+      expect(patches).toEqual(Array(2).fill('/repos/owner/repo/releases/assets/31'));
+      expect(pages).toEqual([1, 2]);
+      expect(gate.closed).toBe(false);
+    } finally {
+      await closeServer(server);
+    }
+  });
+
+  it('admits a release-scoped fallback after a GitHub 404 without closing the replacement gate', async () => {
     const requests: Array<{
       method: string | undefined;
       pathname: string;
@@ -566,10 +618,13 @@ describe('release asset upload transport', () => {
       server.listen(0, '127.0.0.1', resolve);
     });
     const address = server.address() as AddressInfo;
+    const gate = new ReplacementGate();
+    gate.authorize(config.github_repository, 1, [9]);
     const releaser = new GitHubReleaser(
       getOctokit(config.github_token, {
         baseUrl: `http://127.0.0.1:${address.port}`,
       }),
+      gate,
     );
 
     try {
@@ -581,6 +636,7 @@ describe('release asset upload transport', () => {
           asset_id: 9,
         }),
       ).resolves.toBeUndefined();
+      expect(gate.closed).toBe(false);
       expect(requests).toEqual([
         {
           method: 'DELETE',
