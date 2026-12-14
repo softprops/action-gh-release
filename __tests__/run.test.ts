@@ -87,9 +87,7 @@ const initialRelease: Release = {
 
 const finalizedRelease: Release = {
   ...initialRelease,
-  id: 42,
-  upload_url: 'https://uploads.example.test/releases/42/assets{?name,label}',
-  html_url: 'https://example.test/releases/42',
+  html_url: 'https://example.test/releases/published',
   draft: false,
 };
 
@@ -202,7 +200,7 @@ describe('run', () => {
       input_working_directory: 'fixture',
     };
     mocks.paths.mockReturnValue(['fixture/dist/action.zip']);
-    mocks.upload.mockResolvedValue({ id: 7 });
+    mocks.upload.mockResolvedValue({ id: 7, name: 'action.zip' });
     mocks.releaser.listReleaseAssets.mockResolvedValue([{ id: 7, name: 'action.zip' }]);
 
     await run();
@@ -215,7 +213,7 @@ describe('run', () => {
       'fixture/dist/action.zip',
       undefined,
       initialRelease.id,
-      { digests: expect.any(Map) },
+      { digests: expect.any(Map), originals: expect.any(Set) },
       undefined,
     );
   });
@@ -249,7 +247,13 @@ describe('run', () => {
     const pending = files.map(() => deferred<{ id: number } | null>());
     let started = 0;
     mocks.upload.mockImplementation(() => pending[started++].promise);
-    mocks.releaser.listReleaseAssets.mockResolvedValue([{ id: 7 }, { id: 1 }, { id: 9 }]);
+    const complete = [
+      { id: 7, name: '0.zip' },
+      { id: 1, name: 'old' },
+      { id: 9, name: '1.zip' },
+    ];
+    mocks.releaser.listReleaseAssets.mockResolvedValue(complete);
+    mocks.finalizeRelease.mockResolvedValue({ ...finalizedRelease, assets: complete });
 
     const result = run();
     await nextTurn();
@@ -257,7 +261,7 @@ describe('run', () => {
     expect(limit).toBeGreaterThan(1);
     expect(limit).toBeLessThanOrEqual(16);
 
-    pending[1].resolve({ id: 9 });
+    pending[1].resolve(complete[2]);
     await nextTurn();
     expect(started).toBe(limit + 1);
     expect(mocks.finalizeRelease).not.toHaveBeenCalled();
@@ -267,10 +271,10 @@ describe('run', () => {
     expect(mocks.upload.mock.calls.map((call) => call[3])).toEqual(files);
     expect(mocks.finalizeRelease).not.toHaveBeenCalled();
 
-    pending[0].resolve({ id: 7 });
+    pending[0].resolve(complete[0]);
     await result;
     expect(mocks.finalizeRelease).toHaveBeenCalledOnce();
-    expect(mocks.setOutput).toHaveBeenCalledWith('assets', [{ id: 7 }, { id: 9 }]);
+    expect(mocks.setOutput).toHaveBeenCalledWith('assets', [complete[0], complete[2]]);
   });
 
   it.each([
@@ -345,7 +349,7 @@ describe('run', () => {
     };
     mocks.release.mockResolvedValue({ release: initialRelease, created: false });
     mocks.paths.mockReturnValue(['asset.zip']);
-    const pendingUpload = deferred<{ id: number }>();
+    const pendingUpload = deferred<{ id: number; name: string }>();
     mocks.upload.mockReturnValue(pendingUpload.promise);
     mocks.releaser.listReleaseAssets.mockResolvedValue([{ id: 7, name: 'asset.zip' }]);
 
@@ -355,7 +359,7 @@ describe('run', () => {
     expect(mocks.upload).toHaveBeenCalledOnce();
     expect(mocks.finalizeRelease).not.toHaveBeenCalled();
 
-    pendingUpload.resolve({ id: 7 });
+    pendingUpload.resolve({ id: 7, name: 'asset.zip' });
     await result;
 
     expect(mocks.finalizeRelease).toHaveBeenCalledWith(
@@ -393,7 +397,7 @@ describe('run', () => {
     };
     mocks.release.mockResolvedValue({ release: selectedRelease, created: false });
     mocks.paths.mockReturnValue(['nightly.zip']);
-    mocks.upload.mockResolvedValue({ id: 9 });
+    mocks.upload.mockResolvedValue({ id: 9, name: 'nightly.zip' });
     mocks.finalizeRelease.mockResolvedValue(publishedRelease);
     mocks.releaser.listReleaseAssets.mockResolvedValue([{ id: 9, name: 'nightly.zip' }]);
 
@@ -406,7 +410,7 @@ describe('run', () => {
       'nightly.zip',
       selectedRelease.assets[1],
       77,
-      { digests: expect.any(Map) },
+      { digests: expect.any(Map), originals: expect.any(Set) },
       undefined,
     );
     expect(mocks.finalizeRelease).toHaveBeenCalledWith(
@@ -469,6 +473,27 @@ describe('run', () => {
     expect(mocks.setOutput).not.toHaveBeenCalled();
   });
 
+  it.each(
+    [
+      [{ id: 7, name: 'other.zip' }],
+      [{ id: 7, name: 'asset.zip', state: 'starter' }],
+      [{ id: 7, name: 'asset.zip', size: 3 }],
+      [
+        { id: 7, name: 'asset.zip' },
+        { id: 7, name: 'asset.zip' },
+      ],
+    ].map((listing) => ({ listing })),
+  )('does not publish contradictory asset evidence: $listing', async ({ listing }) => {
+    config = { ...config, input_files: ['asset.zip'] };
+    mocks.paths.mockReturnValue(['asset.zip']);
+    mocks.upload.mockResolvedValue({ id: 7, name: 'asset.zip', size: 4 });
+    mocks.releaser.listReleaseAssets.mockResolvedValue(listing);
+    await run();
+    expect(mocks.setFailed).toHaveBeenCalledWith(expect.stringMatching(/asset/i));
+    expect(mocks.finalizeRelease).not.toHaveBeenCalled();
+    expect(mocks.setOutput).not.toHaveBeenCalled();
+  });
+
   it('leaves an existing draft recoverable when an upload fails', async () => {
     config = {
       ...config,
@@ -491,9 +516,9 @@ describe('run', () => {
     config = { ...config, input_files: ['one.zip', 'skipped.zip', 'two.zip'] };
     mocks.paths.mockReturnValue(['one.zip', 'skipped.zip', 'two.zip']);
     mocks.upload
-      .mockResolvedValueOnce({ id: 7 })
+      .mockResolvedValueOnce({ id: 7, name: 'one.zip' })
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id: 9 });
+      .mockResolvedValueOnce({ id: 9, name: 'two.zip' });
     mocks.releaser.listReleaseAssets.mockResolvedValue([
       { id: 1, name: 'existing.zip', uploader: { login: 'someone' } },
       { id: 7, name: 'one.zip', size: 10, label: null, uploader: { login: 'bot' } },
@@ -514,7 +539,10 @@ describe('run', () => {
       initialRelease,
       true,
     );
-    expect(mocks.releaser.listReleaseAssets).toHaveBeenCalledOnce();
+    expect(mocks.releaser.listReleaseAssets).toHaveBeenCalledTimes(2);
+    expect(mocks.releaser.listReleaseAssets.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.finalizeRelease.mock.invocationCallOrder[0],
+    );
     expect(mocks.releaser.listReleaseAssets).toHaveBeenCalledWith({
       owner: 'owner',
       repo: 'repo',
@@ -525,8 +553,8 @@ describe('run', () => {
       { id: 9, name: 'two.zip', label: 'Two', extra: { checksum: 'abc' } },
     ]);
     expect(mocks.setOutput).toHaveBeenCalledWith('url', finalizedRelease.html_url);
-    expect(mocks.setOutput).toHaveBeenCalledWith('id', '42');
-    expect(mocks.setOutput).toHaveBeenCalledWith('created', 'false');
+    expect(mocks.setOutput).toHaveBeenCalledWith('id', '41');
+    expect(mocks.setOutput).toHaveBeenCalledWith('created', 'true');
     expect(mocks.setOutput).toHaveBeenCalledWith('upload_url', finalizedRelease.upload_url);
   });
 
@@ -570,14 +598,18 @@ describe('run', () => {
     config = { ...config, input_files: ['one.zip', 'skipped.zip', 'two.zip'] };
     mocks.paths.mockReturnValue(config.input_files);
     mocks.upload
-      .mockResolvedValueOnce({ id: 7, browser_download_url: 'draft-url' })
+      .mockResolvedValueOnce({ id: 7, name: 'one.zip', browser_download_url: 'draft-url' })
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce({ id: 9 });
+      .mockResolvedValueOnce({ id: 9, name: 'two.zip' });
     const one = { id: 7, name: 'one.zip', browser_download_url: 'published-url' };
     const two = { id: 9, name: 'two.zip' };
     mocks.releaser.listReleaseAssets
       .mockResolvedValueOnce([{ id: 7, name: 'one.zip' }])
-      .mockResolvedValueOnce([two, { id: 8, name: 'skipped.zip' }, { ...one, uploader: {} }]);
+      .mockResolvedValueOnce([two, { ...one, browser_download_url: 'draft-url' }]);
+    mocks.finalizeRelease.mockResolvedValue({
+      ...finalizedRelease,
+      assets: [two, { id: 8, name: 'skipped.zip' }, { ...one, uploader: {} }],
+    });
 
     const result = run();
     await vi.runAllTimersAsync();
@@ -590,7 +622,7 @@ describe('run', () => {
   });
 
   it.each(['still incomplete', 'unavailable'])(
-    'warns without substituting a same-name asset when the refresh is %s',
+    'withholds publication and outputs when the refresh is %s',
     async (condition) => {
       vi.useFakeTimers();
       config = { ...config, input_files: ['one.zip', 'two.zip'] };
@@ -612,9 +644,11 @@ describe('run', () => {
       await result;
 
       expect(mocks.releaser.listReleaseAssets).toHaveBeenCalledTimes(2);
-      expect(mocks.setOutput).toHaveBeenCalledWith('assets', [visible]);
-      expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/release 42.*9.*verify/i));
-      expect(mocks.setFailed).not.toHaveBeenCalled();
+      expect(mocks.setOutput).not.toHaveBeenCalled();
+      expect(mocks.finalizeRelease).not.toHaveBeenCalled();
+      expect(mocks.setFailed).toHaveBeenCalledWith(
+        expect.stringMatching(/missing uploaded asset IDs 9|temporary failure/i),
+      );
     },
   );
 
@@ -731,6 +765,7 @@ describe('run', () => {
       ];
       mocks.upload.mockResolvedValueOnce(receipts[0]).mockResolvedValueOnce(receipts[1]);
       mocks.releaser.listReleaseAssets.mockResolvedValue(receipts);
+      mocks.finalizeRelease.mockResolvedValue({ ...finalizedRelease, assets: receipts });
 
       await run();
 

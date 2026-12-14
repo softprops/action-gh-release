@@ -2,7 +2,13 @@ import { setFailed, setOutput } from '@actions/core';
 import { getOctokit } from '@actions/github';
 import { env } from 'process';
 import { GitHubReleaser, release, finalizeRelease, type RemoteAsset } from './github';
-import { upload, listReleaseAssets, planAssets, validateAssetPaths } from './assets';
+import {
+  upload,
+  listReleaseAssets,
+  missingReceipts,
+  planAssets,
+  validateAssetPaths,
+} from './assets';
 import { errorMessage, isTag, parseConfig, paths, unmatchedPatterns, uploadUrl } from './util';
 import { requestBudget, uploadQueue } from './upload-queue';
 
@@ -43,11 +49,11 @@ export async function run(): Promise<void> {
     const releaseResult = await release(config, releaser);
     let rel = releaseResult.release;
     const releaseWasCreated = releaseResult.created;
-    const uploadedAssetIds = new Set<number>();
+    const uploaded = new Map<number, Pick<RemoteAsset, 'name' | 'size'>>();
     const digests = new Map<number, string>();
     if (files.length) {
       const targets = planAssets(files, rel.assets, config.input_overwrite_files !== false);
-      const receipts = { digests };
+      const receipts = { digests, originals: new Set(rel.assets.map((asset) => asset.id)) };
       const url = uploadUrl(rel.upload_url);
       await uploadQueue(
         files,
@@ -64,34 +70,39 @@ export async function run(): Promise<void> {
             receipts,
             read,
           );
-          if (asset?.id !== undefined) uploadedAssetIds.add(asset.id);
+          if (asset) uploaded.set(asset.id, { name: asset.name, size: asset.size });
         },
         budget,
       );
     }
 
+    // Verify the selected release while it is still possible to withhold publication.
+    let inventory = uploaded.size
+      ? await listReleaseAssets(config, releaser, rel, uploaded, digests)
+      : [];
     console.log('Finalizing release...');
+    const before = rel;
     rel = await finalizeRelease(config, releaser, rel, releaseWasCreated);
-
-    // Draft releases use temporary "untagged-..." URLs for assets.
-    // URLs will be changed to correct ones once the release is published.
-    console.log('Getting assets list...');
-    let assets: RemoteAsset[] = [];
-    if (uploadedAssetIds.size > 0) {
-      const updatedAssets = await listReleaseAssets(
-        config,
-        releaser,
-        rel,
-        uploadedAssetIds,
-        digests,
-      );
-      assets = updatedAssets
-        .filter((asset) => uploadedAssetIds.has(asset.id))
-        .map((asset) => {
-          const { uploader, ...rest } = asset;
-          return rest;
-        });
+    if (uploaded.size && rel.id !== before.id)
+      throw new Error('Release ID changed after uploading assets');
+    if (uploaded.size && before.draft && !rel.draft) {
+      // Published URLs must come from the published response, never the draft.
+      const incomplete = missingReceipts(rel.assets, uploaded, digests).size > 0;
+      const temporary = (asset: RemoteAsset) =>
+        uploaded.has(asset.id) &&
+        typeof asset.browser_download_url === 'string' &&
+        asset.browser_download_url.includes('/download/untagged-') &&
+        !asset.browser_download_url.includes(`/download/${rel.tag_name}/`);
+      inventory =
+        incomplete || rel.assets.some(temporary)
+          ? await listReleaseAssets(config, releaser, rel, uploaded, digests)
+          : rel.assets;
+      if (inventory.some(temporary))
+        throw new Error('Published release still has temporary asset URLs');
     }
+    const assets = inventory
+      .filter((asset) => uploaded.has(asset.id))
+      .map(({ uploader, ...asset }) => asset);
     setOutput('assets', assets);
 
     console.log(`🎉 Release ready at ${rel.html_url}`);
