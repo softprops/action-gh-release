@@ -1,8 +1,18 @@
 import { setFailed, setOutput } from '@actions/core';
 import { getOctokit } from '@actions/github';
+import { basename } from 'path';
 import { env } from 'process';
 import { GitHubReleaser, release, finalizeRelease, upload, listReleaseAssets } from './github';
-import { errorMessage, isTag, parseConfig, paths, unmatchedPatterns, uploadUrl } from './util';
+import {
+  errorMessage,
+  isTag,
+  parseConfig,
+  paths,
+  selectAsset,
+  unmatchedPatterns,
+  uploadUrl,
+  validateAssetPaths,
+} from './util';
 
 export async function run(): Promise<void> {
   try {
@@ -20,6 +30,11 @@ export async function run(): Promise<void> {
         }
       });
     }
+
+    const files = config.input_files?.length
+      ? paths(config.input_files, config.input_working_directory)
+      : [];
+    validateAssetPaths(files);
 
     const gh = getOctokit(config.github_token, {
       throttle: {
@@ -41,7 +56,6 @@ export async function run(): Promise<void> {
     const releaseWasCreated = releaseResult.created;
     let uploadedAssetIds: Set<number> = new Set();
     if (config.input_files && config.input_files.length > 0) {
-      const files = paths(config.input_files, config.input_working_directory);
       if (files.length === 0) {
         if (config.input_fail_on_unmatched_files) {
           throw new Error(`⚠️ ${config.input_files} does not include a valid file.`);
@@ -49,9 +63,24 @@ export async function run(): Promise<void> {
           console.warn(`🤔 ${config.input_files} does not include a valid file.`);
         }
       }
-      const currentAssets = rel.assets;
+      // Resolve the entire batch before either upload mode can start deleting.
+      const ids = new Set<number>();
+      const plan = files.map((path) => {
+        const match = selectAsset(
+          basename(path),
+          rel.assets,
+          config.input_overwrite_files !== false,
+        );
+        if (match) {
+          if (ids.has(match.id)) {
+            throw new Error(`Ambiguous release asset ID ${match.id} for ${path}.`);
+          }
+          ids.add(match.id);
+        }
+        return { path, currentAssets: match ? [{ ...match }] : [] };
+      });
 
-      const uploadFile = async (path: string) => {
+      const uploadFile = async ({ path, currentAssets }: (typeof plan)[number]) => {
         const json = await upload(
           config,
           releaser,
@@ -65,11 +94,11 @@ export async function run(): Promise<void> {
 
       let results: (number | undefined)[];
       if (!config.input_preserve_order) {
-        results = await Promise.all(files.map(uploadFile));
+        results = await Promise.all(plan.map(uploadFile));
       } else {
         results = [];
-        for (const path of files) {
-          results.push(await uploadFile(path));
+        for (const item of plan) {
+          results.push(await uploadFile(item));
         }
       }
 
