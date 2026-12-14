@@ -70,6 +70,16 @@ export function planAssets(
   return targets;
 }
 
+export function planReleaseAssets(files: readonly string[], release: Release, overwrite: boolean) {
+  const targets = planAssets(files, release.assets, overwrite);
+  if (release.immutable === true && (overwrite || targets.size !== files.length)) {
+    throw new Error(
+      `Cannot change assets of immutable release ${release.id}. Use a new draft or skip existing files with overwrite_files: false.`,
+    );
+  }
+  return targets;
+}
+
 const isImmutableReleaseAssetUploadFailure = (error: unknown): boolean => {
   const errorStatus = getErrorStatus(error);
   const message = getResponseData(error)?.message ?? getErrorMessage(error);

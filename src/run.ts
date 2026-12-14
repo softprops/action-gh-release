@@ -6,7 +6,7 @@ import {
   upload,
   listReleaseAssets,
   missingReceipts,
-  planAssets,
+  planReleaseAssets,
   validateAssetPaths,
 } from './assets';
 import { errorMessage, isTag, parseConfig, paths, unmatchedPatterns, uploadUrl } from './util';
@@ -46,13 +46,13 @@ export async function run(): Promise<void> {
         }
       }
     }
-    const releaseResult = await release(config, releaser);
+    const releaseResult = await release(config, releaser, undefined, files);
     let rel = releaseResult.release;
     const releaseWasCreated = releaseResult.created;
     const uploaded = new Map<number, Pick<RemoteAsset, 'name' | 'size'>>();
     const digests = new Map<number, string>();
     if (files.length) {
-      const targets = planAssets(files, rel.assets, config.input_overwrite_files !== false);
+      const targets = planReleaseAssets(files, rel, config.input_overwrite_files !== false);
       const receipts = { digests, originals: new Set(rel.assets.map((asset) => asset.id)) };
       const url = uploadUrl(rel.upload_url);
       await uploadQueue(

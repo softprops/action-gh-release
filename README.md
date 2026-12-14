@@ -299,7 +299,10 @@ response is not independent proof of the stored bytes.
 existing draft release, set `draft: true` to keep it draft; if `draft` is omitted,
 the action will publish that draft after uploading assets.
 
-💡 GitHub immutable releases lock assets after publication. Standard releases in this
+💡 GitHub immutable releases lock assets after publication. When the provider
+reports `immutable: true`, the action refuses asset additions and replacements
+before sending mutations. Metadata-only edits and skipping existing files
+with `overwrite_files: false` remain supported. Standard releases in this
 action already upload assets before publishing, but prereleases stay published by
 default so `release.prereleased` workflows keep firing. On an immutable-release
 repository, use `draft: true` for prereleases that upload assets, then publish that
