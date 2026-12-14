@@ -270,6 +270,14 @@ to overlap when the runner has enough resources. Larger files stream in
 bounded chunks. `preserve_order: true` uploads one file at a time in the
 original order regardless of size.
 
+**Performance on reruns:** replacing an existing asset requires a delete
+followed by an upload. The action allows fewer simultaneous replacements
+than new uploads, so replacing many small files can take longer than in
+v3.0.6, especially on high-latency connections. This also affects batches
+that mix replacements and new files. The default still replaces identical
+files. Set `overwrite_files: false` only when you intend to keep **all**
+existing matches, even if their contents differ.
+
 Give each file a distinct release name, even with `preserve_order: true`.
 Overlapping patterns selecting the same path are fine. Different paths with
 the same basename or a known normalized name (for example `my file.zip`
