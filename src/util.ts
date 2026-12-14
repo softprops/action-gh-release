@@ -213,5 +213,40 @@ export const normalizeTagName = (tag: string | undefined): string | undefined =>
 };
 
 export const alignAssetName = (assetName: string): string => {
-  return assetName.replace(/ /g, '.');
+  const normalized = assetName.replace(/[ ()]/g, '.');
+  return assetName.startsWith('.') ? `default${normalized}` : normalized;
+};
+
+export const validateAssetPaths = (files: string[]): void => {
+  const names = new Map<string, string>();
+  for (const path of files) {
+    const name = alignAssetName(pathLib.basename(path));
+    const other = names.get(name);
+    if (other !== undefined) {
+      throw new Error(`Asset name collision: ${other} and ${path} both resolve to ${name}.`);
+    }
+    names.set(name, path);
+  }
+};
+
+export const selectAsset = <T extends { id: number; name: string; label?: string | null }>(
+  name: string,
+  assets: T[],
+  overwrite = true,
+): T | undefined => {
+  const canonical = alignAssetName(name);
+  let match: T | undefined;
+  for (const asset of assets) {
+    if (asset.name !== name && asset.name !== canonical) continue;
+    if (match || !Number.isSafeInteger(asset.id) || asset.id <= 0) {
+      throw new Error(`Ambiguous or invalid release asset identity for ${name}.`);
+    }
+    match = asset;
+  }
+  if (!match) {
+    const labeled = assets.find((asset) => asset.label === name);
+    if (!overwrite) return labeled;
+    if (labeled) throw new Error(`Ambiguous release asset ${name}; refusing to delete by label.`);
+  }
+  return match;
 };

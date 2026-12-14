@@ -149,6 +149,8 @@ jobs:
 
 **Use one publisher per release.** Matrix builds can run in parallel: give their artifacts distinct filenames, then collect them in one publish job that `needs` the builds. GitHub's [asset API](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset) does not replace file contents atomically. With `overwrite_files: true`, replacement deletes the old asset before uploading the new one. Competing writers can fail or leave no asset, even if one job reports success. Identical contents do not make concurrent uploads safe.
 
+Give each file a unique name even after replacing spaces with dots and prefixing dotfiles with `default` (for example, `.config` becomes `default.config`). The action rejects local collisions before changing the release. It matches existing assets by exact or normalized filename, never by display label. Ambiguous matches stop the batch before deletion. An upload conflict fails without deleting the competing asset or retrying the upload.
+
 If multiple tag-triggered workflow runs in the same repository can publish the same tag, use the same job-level group in **every** publisher:
 
 ```yaml

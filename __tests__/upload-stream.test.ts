@@ -291,7 +291,7 @@ describe('release asset upload transport', () => {
     }
   });
 
-  it('opens a fresh upload body after an already-exists response', async () => {
+  it('closes the upload body without replaying an already-exists response', async () => {
     const fixture = fixtures[0];
     const { server, uploadUrl, receipts } = await startUploadServer((index) =>
       index === 0 ? 422 : 201,
@@ -304,30 +304,20 @@ describe('release asset upload transport', () => {
     openFile.mockClear();
 
     try {
-      await expect(upload(config, releaser, uploadUrl, fixture.path, [], 1)).resolves.toEqual({
-        id: 123,
-        name: fixture.name,
+      await expect(upload(config, releaser, uploadUrl, fixture.path, [], 1)).rejects.toMatchObject({
+        status: 422,
       });
-      expect(receipts).toHaveLength(2);
-      expect(receipts.map(({ size }) => size)).toEqual([fixture.size, fixture.size]);
-      expect(receipts.map(({ digest }) => digest)).toEqual([fixture.digest, fixture.digest]);
-      expect(openFile).toHaveBeenCalledTimes(2);
-      expect(deleteReleaseAsset).toHaveBeenCalledWith({
-        owner: 'owner',
-        repo: 'repo',
-        release_id: 1,
-        asset_id: 9,
-      });
-      for (const result of openFile.mock.results) {
-        const fileHandle = await result.value;
-        await expect(fileHandle.stat()).rejects.toMatchObject({ code: 'EBADF' });
-      }
+      expect(receipts).toHaveLength(1);
+      expect(receipts[0]).toMatchObject({ size: fixture.size, digest: fixture.digest });
+      expect(openFile).toHaveBeenCalledOnce();
+      expect(deleteReleaseAsset).not.toHaveBeenCalled();
+      await expectLastFileHandleClosed();
     } finally {
       await closeServer(server);
     }
   });
 
-  it('rejects an upload 404 when the refreshed release has no assets', async () => {
+  it('rejects an upload 404 without authorizing a relist', async () => {
     const fixture = fixtures[0];
     const { server, uploadUrl, receipts } = await startUploadServer(() => 404);
     const releaser = new GitHubReleaser(getOctokit(config.github_token));
@@ -338,7 +328,7 @@ describe('release asset upload transport', () => {
       await expect(upload(config, releaser, uploadUrl, fixture.path, [], 1)).rejects.toMatchObject({
         status: 404,
       });
-      expect(list).toHaveBeenCalledWith({ owner: 'owner', repo: 'repo', release_id: 1 });
+      expect(list).not.toHaveBeenCalled();
       expect(receipts.map(({ method }) => method)).toEqual(['POST']);
       expect(remove).not.toHaveBeenCalled();
     } finally {
@@ -350,23 +340,19 @@ describe('release asset upload transport', () => {
     'does not repeat deletion after a replacement POST returns %i',
     async (status) => {
       const fixture = fixtures[0];
-      const { server, uploadUrl, receipts } = await startUploadServer(
-        (index) => [422, status, 201][index] ?? 201,
-      );
+      const { server, uploadUrl, receipts } = await startUploadServer(() => status);
       const releaser = new GitHubReleaser(getOctokit(config.github_token));
       // A later conflict can belong to a different writer. Its asset is not ours to delete.
-      vi.spyOn(releaser, 'listReleaseAssets')
-        .mockResolvedValueOnce([{ id: 9, name: fixture.name }])
-        .mockResolvedValue(status === 422 ? [{ id: 10, name: fixture.name }] : []);
+      vi.spyOn(releaser, 'listReleaseAssets').mockResolvedValue(
+        status === 422 ? [{ id: 10, name: fixture.name }] : [],
+      );
       const remove = vi.spyOn(releaser, 'deleteReleaseAsset').mockResolvedValue(undefined);
 
       try {
         await expect(
-          upload(config, releaser, uploadUrl, fixture.path, [], 1),
-        ).rejects.toMatchObject({
-          status,
-        });
-        expect(receipts.map(({ method }) => method)).toEqual(['POST', 'POST']);
+          upload(config, releaser, uploadUrl, fixture.path, [{ id: 9, name: fixture.name }], 1),
+        ).rejects.toMatchObject({ status });
+        expect(receipts.map(({ method }) => method)).toEqual(['POST']);
         expect(remove.mock.calls.map(([asset]) => asset.asset_id)).toEqual([9]);
       } finally {
         await closeServer(server);

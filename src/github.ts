@@ -3,7 +3,7 @@ import { statSync } from 'fs';
 import { open, type FileHandle } from 'fs/promises';
 import { lookup } from 'mime-types';
 import { basename } from 'path';
-import { alignAssetName, Config, errorMessage, isTag, normalizeTagName, releaseBody } from './util';
+import { Config, errorMessage, isTag, normalizeTagName, releaseBody, selectAsset } from './util';
 
 type GitHub = InstanceType<typeof GitHub>;
 
@@ -32,11 +32,6 @@ const getResponseData = (error: unknown): UnknownRecord | undefined => {
 const getErrorMessage = (error: unknown): string | undefined => {
   const message = asRecord(error)?.message;
   return typeof message === 'string' ? message : undefined;
-};
-
-const getRequestUrl = (error: unknown): string | undefined => {
-  const request = asRecord(asRecord(error)?.request);
-  return typeof request?.url === 'string' ? request.url : undefined;
 };
 
 const getValidationErrors = (error: unknown): unknown[] => {
@@ -467,26 +462,6 @@ export const mimeOrDefault = (path: string): string => {
   return lookup(path) || 'application/octet-stream';
 };
 
-const releaseAssetMatchesName = (
-  name: string,
-  asset: { name: string; label?: string | null },
-): boolean => asset.name === name || asset.name === alignAssetName(name) || asset.label === name;
-
-const isReleaseAssetUpdateNotFound = (error: unknown): boolean => {
-  const errorStatus = getErrorStatus(error);
-  const requestUrl = getRequestUrl(error);
-  const message = getErrorMessage(error);
-  const isReleaseAssetRequest =
-    typeof requestUrl === 'string' &&
-    (/\/releases\/assets\//.test(requestUrl) || /\/releases\/\d+\/assets(?:\?|$)/.test(requestUrl));
-
-  return (
-    errorStatus === 404 &&
-    (isReleaseAssetRequest ||
-      (typeof message === 'string' && message.includes('update-a-release-asset')))
-  );
-};
-
 const isImmutableReleaseAssetUploadFailure = (error: unknown): boolean => {
   const errorStatus = getErrorStatus(error);
   const message = getResponseData(error)?.message ?? getErrorMessage(error);
@@ -512,11 +487,7 @@ export const upload = async (
 ): Promise<any> => {
   const [owner, repo] = config.github_repository.split('/');
   const { name, mime, size } = asset(path);
-  const currentAsset = currentAssets.find(
-    // GitHub can rewrite uploaded asset names, so compare against both the raw name
-    // GitHub returns and the restored label we set when available.
-    (currentAsset) => releaseAssetMatchesName(name, currentAsset),
-  );
+  const currentAsset = selectAsset(name, currentAssets, config.input_overwrite_files !== false);
   if (currentAsset) {
     if (config.input_overwrite_files === false) {
       console.log(`Asset ${name} already exists and overwrite_files is false...`);
@@ -524,7 +495,7 @@ export const upload = async (
     } else {
       console.log(`♻️ Deleting previously uploaded asset ${name}...`);
       await releaser.deleteReleaseAsset({
-        asset_id: currentAsset.id || 1,
+        asset_id: currentAsset.id,
         owner,
         repo,
         release_id: releaseId,
@@ -534,10 +505,7 @@ export const upload = async (
   console.log(`⬆️ Uploading ${name}...`);
   const endpoint = new URL(url);
   endpoint.searchParams.append('name', name);
-  const findReleaseAsset = async (
-    matches: (asset: { id: number; name: string; label?: string | null }) => boolean,
-    attempts: number = 3,
-  ) => {
+  const findReleaseAsset = async (uploadedId: number, attempts: number = 3) => {
     if (releaseId === undefined) {
       return undefined;
     }
@@ -548,7 +516,7 @@ export const upload = async (
         repo,
         release_id: releaseId,
       });
-      const latestAsset = latestAssets.find(matches);
+      const latestAsset = latestAssets.find((asset) => asset.id === uploadedId);
       if (latestAsset) {
         return latestAsset;
       }
@@ -605,10 +573,7 @@ export const upload = async (
 
       if (errorStatus === 404 && releaseId !== undefined) {
         try {
-          const latestAsset = await findReleaseAsset(
-            (currentAsset) =>
-              currentAsset.id === uploadedAsset.id || currentAsset.name === uploadedAsset.name,
-          );
+          const latestAsset = await findReleaseAsset(uploadedAsset.id);
           if (latestAsset) {
             return await updateAssetLabel(latestAsset.id);
           }
@@ -639,59 +604,11 @@ export const upload = async (
   try {
     return await handleUploadedAsset(await uploadAsset());
   } catch (error: unknown) {
-    const errorStatus = getErrorStatus(error);
-
     if (isImmutableReleaseAssetUploadFailure(error)) {
       throw new Error(immutableReleaseAssetUploadMessage(name, config.input_prerelease));
     }
 
-    if (releaseId !== undefined && isReleaseAssetUpdateNotFound(error)) {
-      try {
-        const latestAsset = await findReleaseAsset((currentAsset) =>
-          releaseAssetMatchesName(name, currentAsset),
-        );
-        if (latestAsset) {
-          console.warn(
-            `error updating release asset metadata for ${name}: ${error}. Matching asset is present after refresh; continuing...`,
-          );
-          return latestAsset;
-        }
-      } catch (refreshError) {
-        console.warn(
-          `error refreshing release assets after metadata update failure: ${refreshError}`,
-        );
-      }
-    }
-
-    // Handle race conditions across concurrent workflows uploading the same asset.
-    if (
-      config.input_overwrite_files !== false &&
-      errorStatus === 422 &&
-      hasValidationErrorCode(error, 'already_exists') &&
-      releaseId !== undefined
-    ) {
-      console.log(
-        `⚠️ Asset ${name} already exists (race condition), refreshing assets and retrying once...`,
-      );
-      const latestAssets = await releaser.listReleaseAssets({
-        owner,
-        repo,
-        release_id: releaseId,
-      });
-      const latestAsset = latestAssets.find((currentAsset) =>
-        releaseAssetMatchesName(name, currentAsset),
-      );
-      if (latestAsset) {
-        await releaser.deleteReleaseAsset({
-          owner,
-          repo,
-          release_id: releaseId,
-          asset_id: latestAsset.id,
-        });
-        return await handleUploadedAsset(await uploadAsset());
-      }
-    }
-
+    // A listing cannot turn a rejected upload into a receipt or authorize another deletion.
     throw error;
   }
 };

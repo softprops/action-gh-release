@@ -70,18 +70,18 @@ describe('writers with the same release asset snapshot', () => {
   });
 
   it.each(['equal', 'different'])(
-    'retains a submitted payload after successful overlapping writes with %s bytes',
+    'keeps the first upload and rejects a stale writer with %s bytes',
     async (kind) => {
       const store = releaseStore();
       // Both workers read before either writes. Deliver their POSTs in order; no sleeps or scheduler assumptions.
       const snapshot = store.inventory();
       await store.write(a, snapshot, true);
-      await store.write(kind === 'equal' ? a : b, snapshot, true);
-      const contents = store.contents();
-      expect(contents).toHaveLength(1);
-      const submitted =
-        kind === 'equal' ? [Buffer.from('first')] : [Buffer.from('first'), Buffer.from('other')];
-      expect(submitted).toContainEqual(contents[0]);
+      await expect(store.write(kind === 'equal' ? a : b, snapshot, true)).rejects.toMatchObject({
+        status: 422,
+      });
+      expect(store.remove).not.toHaveBeenCalled();
+      expect(store.post).toHaveBeenCalledTimes(2);
+      expect(store.contents()).toEqual([Buffer.from('first')]);
     },
   );
 

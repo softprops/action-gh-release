@@ -192,6 +192,85 @@ describe('run', () => {
     },
   );
 
+  it.each([
+    ['a/file.zip', 'b/file.zip'],
+    ['a/file one.zip', 'b/file.one.zip'],
+    ['a/.config', 'b/default.config'],
+  ])('rejects colliding paths %s and %s before release mutation', async (first, second) => {
+    config.input_files = ['**/*'];
+    mocks.paths.mockReturnValue([first, second]);
+
+    await run();
+
+    expect(mocks.setFailed).toHaveBeenCalledWith(expect.stringContaining('Asset name collision'));
+    expect(mocks.release).not.toHaveBeenCalled();
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])(
+    'rejects a later ambiguous filename before any upload (preserve_order=%s)',
+    async (ordered) => {
+      config.input_files = ['**/*'];
+      config.input_preserve_order = ordered;
+      mocks.paths.mockReturnValue(['existing.zip', 'file one.zip']);
+      mocks.release.mockResolvedValue({
+        release: {
+          ...initialRelease,
+          assets: [
+            ...initialRelease.assets,
+            { id: 2, name: 'file.one.zip' },
+            { id: 3, name: 'file one.zip' },
+          ],
+        },
+        created: false,
+      });
+
+      await run();
+
+      expect(mocks.setFailed).toHaveBeenCalledWith(expect.stringContaining('file one.zip'));
+      expect(mocks.upload).not.toHaveBeenCalled();
+      expect(mocks.finalizeRelease).not.toHaveBeenCalled();
+    },
+  );
+
+  it('rejects two paths bound to the same remote ID before any upload', async () => {
+    config.input_files = ['*.zip'];
+    mocks.paths.mockReturnValue(['existing.zip', 'other.zip']);
+    mocks.release.mockResolvedValue({
+      release: {
+        ...initialRelease,
+        assets: [...initialRelease.assets, { id: 1, name: 'other.zip' }],
+      },
+      created: false,
+    });
+
+    await run();
+
+    expect(mocks.setFailed).toHaveBeenCalledWith(expect.stringContaining('asset ID 1'));
+    expect(mocks.upload).not.toHaveBeenCalled();
+  });
+
+  it('binds canonical IDs before ordered uploads can change the inventory', async () => {
+    config.input_files = ['*.zip'];
+    config.input_preserve_order = true;
+    mocks.paths.mockReturnValue(['first.zip', 'file one.zip']);
+    const target = { id: 7, name: 'file.one.zip' };
+    mocks.release.mockResolvedValue({
+      release: {
+        ...initialRelease,
+        assets: [{ id: 8, name: 'other.zip', label: 'file one.zip' }, target],
+      },
+      created: false,
+    });
+    mocks.upload.mockImplementationOnce(async () => {
+      target.id = 9;
+    });
+
+    await run();
+
+    expect(mocks.upload.mock.calls[1][4]).toEqual([{ id: 7, name: 'file.one.zip' }]);
+  });
+
   it('forwards valid files and the working directory through upload boundaries', async () => {
     config = {
       ...config,
@@ -210,7 +289,7 @@ describe('run', () => {
       mocks.releaser,
       'https://uploads.example.test/releases/41/assets',
       'fixture/dist/action.zip',
-      initialRelease.assets,
+      [],
       initialRelease.id,
     );
   });
@@ -320,7 +399,7 @@ describe('run', () => {
       mocks.releaser,
       'https://uploads.example.test/releases/77/assets',
       'nightly.zip',
-      selectedRelease.assets,
+      [],
       77,
     );
     expect(mocks.finalizeRelease).toHaveBeenCalledWith(
