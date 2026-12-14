@@ -237,6 +237,48 @@ describe('release asset upload transport', () => {
     },
   );
 
+  it('leaves the remote original intact when the selected local file cannot be opened', async () => {
+    const file = fixtures[0];
+    const api = new GitHubReleaser(getOctokit(config.github_token));
+    const remove = vi.spyOn(api, 'deleteReleaseAsset').mockResolvedValue(undefined);
+    openFile.mockRejectedValueOnce(
+      Object.assign(new Error('file disappeared'), { code: 'ENOENT' }),
+    );
+    await expect(
+      upload(config, api, 'https://example.invalid', file.path, [{ id: 9, name: file.name }], 1),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it('closes the prepared file when remote deletion fails', async () => {
+    const file = fixtures[0];
+    const api = new GitHubReleaser(getOctokit(config.github_token));
+    openFile.mockClear();
+    vi.spyOn(api, 'deleteReleaseAsset').mockRejectedValue(new Error('denied'));
+    await expect(
+      upload(config, api, 'https://example.invalid', file.path, [{ id: 9, name: file.name }], 1),
+    ).rejects.toThrow('denied');
+    await expectLastFileHandleClosed();
+  });
+
+  it('streams the original open file even if its pathname changes during deletion', async () => {
+    const path = join(tempDirectory, 'moving.bin');
+    await writeFile(path, 'original bytes');
+    const { server, uploadUrl, receipts } = await startUploadServer();
+    const api = new GitHubReleaser(getOctokit(config.github_token));
+    vi.spyOn(api, 'deleteReleaseAsset').mockImplementation(async () => {
+      await rm(path);
+      await writeFile(path, 'different');
+    });
+    try {
+      await upload(config, api, uploadUrl, path, [{ id: 9, name: 'moving.bin' }], 1);
+      expect(receipts[0].bytes).toEqual(Buffer.from('original bytes'));
+      await expectLastFileHandleClosed();
+    } finally {
+      await closeServer(server);
+    }
+  });
+
   it('closes the file handle when the request fails', async () => {
     const fixture = fixtures[0];
     const { server, uploadUrl } = await startUploadServer(() => 500);

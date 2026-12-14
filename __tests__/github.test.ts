@@ -1,5 +1,4 @@
 import {
-  asset,
   findTagFromReleases,
   finalizeRelease,
   GitHubReleaser,
@@ -72,13 +71,24 @@ describe('github', () => {
     });
   });
 
-  describe('asset', () => {
-    it('derives asset info from a path', async () => {
-      const { name, mime, size } = asset('tests/data/foo/bar.txt');
-      assert.equal(name, 'bar.txt');
-      assert.equal(mime, 'text/plain');
-      assert.equal(size, 10);
+  it('does not accept a replacement receipt for the deleted ID', async () => {
+    const api = createReleaser({
+      deleteReleaseAsset: vi.fn().mockResolvedValue(undefined),
+      uploadReleaseAsset: vi
+        .fn()
+        .mockResolvedValue({ status: 201, data: { id: 9, name: 'release.txt' } }),
     });
+    await expect(
+      upload(
+        config,
+        api,
+        'https://example.invalid',
+        '__tests__/release.txt',
+        [{ id: 9, name: 'release.txt' }],
+        1,
+      ),
+    ).rejects.toThrow('Invalid upload receipt');
+    expect(api.updateReleaseAsset).not.toHaveBeenCalled();
   });
 
   describe('findTagFromReleases', () => {

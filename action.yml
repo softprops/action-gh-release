@@ -31,7 +31,7 @@ inputs:
     description: "Base directory to resolve 'files' globs against. Defaults to the workspace root used by the action step."
     required: false
   overwrite_files:
-    description: "Overwrite by unique exact or normalized filename, not display label. Conflicting uploads are not retried. Defaults to true"
+    description: "Overwrite by unique exact or normalized filename, not display label. Checks the local file before deletion. Conflicting uploads are not retried. Replacement is not atomic. Defaults to true"
     required: false
     default: 'true'
   fail_on_unmatched_files:

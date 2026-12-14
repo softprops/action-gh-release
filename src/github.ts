@@ -1,5 +1,4 @@
 import { GitHub } from '@actions/github/lib/utils';
-import { statSync } from 'fs';
 import { open, type FileHandle } from 'fs/promises';
 import { lookup } from 'mime-types';
 import { basename } from 'path';
@@ -52,12 +51,6 @@ const fileUploadStream = (fileHandle: FileHandle): UploadBody => {
     }),
   );
 };
-
-export interface ReleaseAsset {
-  name: string;
-  mime: string;
-  size: number;
-}
 
 export interface Release {
   id: number;
@@ -450,14 +443,6 @@ export class GitHubReleaser implements Releaser {
   }
 }
 
-export const asset = (path: string): ReleaseAsset => {
-  return {
-    name: basename(path),
-    mime: mimeOrDefault(path),
-    size: statSync(path).size,
-  };
-};
-
 export const mimeOrDefault = (path: string): string => {
   return lookup(path) || 'application/octet-stream';
 };
@@ -486,23 +471,13 @@ export const upload = async (
   releaseId: number,
 ): Promise<any> => {
   const [owner, repo] = config.github_repository.split('/');
-  const { name, mime, size } = asset(path);
+  const name = basename(path);
   const currentAsset = selectAsset(name, currentAssets, config.input_overwrite_files !== false);
-  if (currentAsset) {
-    if (config.input_overwrite_files === false) {
-      console.log(`Asset ${name} already exists and overwrite_files is false...`);
-      return null;
-    } else {
-      console.log(`♻️ Deleting previously uploaded asset ${name}...`);
-      await releaser.deleteReleaseAsset({
-        asset_id: currentAsset.id,
-        owner,
-        repo,
-        release_id: releaseId,
-      });
-    }
+  if (currentAsset && config.input_overwrite_files === false) {
+    console.log(`Asset ${name} already exists and overwrite_files is false...`);
+    return null;
   }
-  console.log(`⬆️ Uploading ${name}...`);
+  const mime = mimeOrDefault(path);
   const endpoint = new URL(url);
   endpoint.searchParams.append('name', name);
   const findReleaseAsset = async (uploadedId: number, attempts: number = 3) => {
@@ -531,9 +506,21 @@ export const upload = async (
   const uploadAsset = async () => {
     const fh = await open(path);
     try {
+      const info = await fh.stat();
+      if (!info.isFile()) throw new Error(`Not a regular file: ${path}`);
+      if (currentAsset) {
+        console.log(`♻️ Deleting previously uploaded asset ${name}...`);
+        await releaser.deleteReleaseAsset({
+          asset_id: currentAsset.id,
+          owner,
+          repo,
+          release_id: releaseId,
+        });
+      }
+      console.log(`⬆️ Uploading ${name}...`);
       return await releaser.uploadReleaseAsset({
         url: endpoint.toString(),
-        size,
+        size: info.size,
         mime,
         token: config.github_token,
         data: fileUploadStream(fh),
@@ -563,7 +550,7 @@ export const upload = async (
         name: uploadedAsset.name!,
         label: name,
       });
-      return data;
+      return data.id === uploadedAsset.id ? data : uploadedAsset;
     };
 
     try {
@@ -595,6 +582,9 @@ export const upload = async (
           resp.status
         }\n${json.message}\n${JSON.stringify(json.errors)}`,
       );
+    }
+    if (!Number.isSafeInteger(json.id) || json.id <= 0 || json.id === currentAsset?.id) {
+      throw new Error(`Invalid upload receipt for ${name}`);
     }
     const assetWithLabel = await maybeRestoreAssetLabel(json);
     console.log(`✅ Uploaded ${name}`);

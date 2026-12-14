@@ -238,7 +238,12 @@ export const selectAsset = <T extends { id: number; name: string; label?: string
   let match: T | undefined;
   for (const asset of assets) {
     if (asset.name !== name && asset.name !== canonical) continue;
-    if (match || !Number.isSafeInteger(asset.id) || asset.id <= 0) {
+    if (
+      match ||
+      !Number.isSafeInteger(asset.id) ||
+      asset.id <= 0 ||
+      (overwrite && asset.name !== name && asset.label && asset.label !== name)
+    ) {
       throw new Error(`Ambiguous or invalid release asset identity for ${name}.`);
     }
     match = asset;

@@ -2,6 +2,8 @@
 
 Use this checklist when cutting a new `action-gh-release` release.
 
+For **3.0.x maintenance** use the reviewed `maintenance/3.0.x` merge, not `master`. Verify the previous patch is its ancestor, qualify that exact SHA and committed bundle with the testbed's separate maintenance gate, and record the results before requesting publication. The master-only driver is not a maintenance admission path. Do not use this line's legacy `updatetag` script or move `v3` as part of patch preparation.
+
 ## Inputs
 
 - Decide the semantic version bump first: `major`, `minor`, or `patch`.

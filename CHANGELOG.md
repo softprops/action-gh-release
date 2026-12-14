@@ -1,3 +1,9 @@
+## 3.0.7
+
+This maintenance release prevents unintended asset deletion and false upload success. It opens the replacement before deleting the original and no longer deletes another asset after an upload conflict or treats a matching listing as a successful upload.
+
+Use distinct asset filenames. Ambiguous targets and different paths resolving to the same release filename now fail safely, including ordered uploads. Display labels alone no longer authorize replacement. The default overwrite behavior for unique filenames is unchanged.
+
 ## 3.0.6
 
 - maintenance release with updated dependencies
