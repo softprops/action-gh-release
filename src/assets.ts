@@ -92,7 +92,7 @@ export const upload = async (
   path: string,
   target: RemoteAsset[] | RemoteAsset | undefined,
   releaseId: number,
-  receipts?: { digests: Map<number, string> },
+  receipts?: { digests: Map<number, string>; originals: ReadonlySet<number> },
   read?: Snapshot,
 ): Promise<RemoteAsset | null> => {
   const [owner, repo] = config.github_repository.split('/');
@@ -189,13 +189,26 @@ export const upload = async (
         }\n${json.message}\n${JSON.stringify(json.errors)}`,
       );
     }
-    if (!Number.isSafeInteger(json.id) || json.id <= 0)
+    if (
+      !Number.isSafeInteger(json.id) ||
+      json.id <= 0 ||
+      typeof json.name !== 'string' ||
+      !json.name ||
+      (json.name !== name && /^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/i.test(name)) ||
+      json.id === currentAsset?.id ||
+      receipts?.originals.has(json.id) ||
+      receipts?.digests.has(json.id)
+    )
       throw new Error(`Invalid upload receipt for ${name}`);
-    checkDigest(json, digest);
-    const assetWithLabel = await maybeRestoreAssetLabel(json, digest);
-    if (assetWithLabel !== json) checkDigest(assetWithLabel, digest);
+    const size = Buffer.isBuffer(prepared) ? prepared.length : prepared.size;
+    validateAsset(json, json.name, size, digest);
+    // Reserve the receipt before any asynchronous label work. Another upload
+    // cannot use the same ID, even when the bytes or filenames are identical.
     receipts?.digests.set(json.id, digest);
+    const assetWithLabel = await maybeRestoreAssetLabel(json, digest);
+    if (assetWithLabel !== json) validateAsset(assetWithLabel, json.name, size, digest);
     console.log(`✅ Uploaded ${name}`);
+    if (receipts && assetWithLabel.size === undefined) return { ...assetWithLabel, size };
     return assetWithLabel;
   };
 
@@ -215,61 +228,60 @@ export const upload = async (
   }
 };
 
-/**
- * Lists assets belonging to a release.
- *
- * @param config - Release configuration as specified by user
- * @param releaser - The GitHub API wrapper for release operations
- * @param release - The existing release to be checked
- * @param uploadedAssetIds - Successful uploads still expected on the release
- * @param digests - SHA-256 receipts keyed by the provider's upload IDs
- * @param maxRetries - The maximum number of attempts to get an initial listing
- */
+function validateAsset(asset: RemoteAsset, name: string, size: unknown, digest?: string) {
+  if (digest) checkDigest(asset, digest);
+  if (
+    asset.name !== name ||
+    (asset.state != null && asset.state !== 'uploaded') ||
+    (size !== undefined && asset.size !== undefined && asset.size !== size)
+  ) {
+    throw new Error(`Invalid release asset ${asset.id}: expected completed upload of ${name}`);
+  }
+}
+
+type Receipts = ReadonlyMap<number, Pick<RemoteAsset, 'name' | 'size'>>;
+
+export function missingReceipts(
+  assets: readonly RemoteAsset[],
+  receipts: Receipts,
+  digests: ReadonlyMap<number, string>,
+) {
+  const missing = new Set(receipts.keys());
+  for (const asset of assets) {
+    const receipt = receipts.get(asset.id);
+    if (!receipt) continue;
+    validateAsset(asset, receipt.name, receipt.size, digests.get(asset.id));
+    if (!missing.delete(asset.id)) throw new Error(`Duplicate release asset ID ${asset.id}`);
+  }
+  return missing;
+}
+
+// One eventual-consistency refresh for absent IDs only. Never refresh away
+// positive evidence that a receipt contradicts the provider's inventory.
 export const listReleaseAssets = async (
   config: Config,
   releaser: Releaser,
   release: Release,
-  uploadedAssetIds: ReadonlySet<number>,
+  receipts: Receipts,
   digests: ReadonlyMap<number, string>,
   maxRetries: number = 3,
 ): Promise<RemoteAsset[]> => {
   const [owner, repo] = config.github_repository.split('/');
   const params = { owner, repo, release_id: release.id };
-  for (const asset of release.assets) {
-    const digest = digests.get(asset.id);
-    if (digest && uploadedAssetIds.has(asset.id)) checkDigest(asset, digest);
-  }
-  let assets = await readWithBackoff(
+  missingReceipts(release.assets, receipts, digests);
+  const assets = await readWithBackoff(
     () => releaser.listReleaseAssets(params),
     maxRetries,
     'Listing release assets',
   );
-  const missingIds = (listing: readonly RemoteAsset[]) => {
-    const missing = new Set(uploadedAssetIds);
-    for (const asset of listing) {
-      if (!uploadedAssetIds.has(asset.id)) continue;
-      const digest = digests.get(asset.id);
-      if (digest) checkDigest(asset, digest);
-      missing.delete(asset.id);
-    }
-    return missing;
-  };
-  if (!missingIds(assets).size) return assets;
-
-  // Allow for eventual consistency without starting another round of request retries.
+  if (!missingReceipts(assets, receipts, digests).size) return assets;
   await sleep(1000);
-  let refreshStatus = 'after refresh';
-  try {
-    assets = await releaser.listReleaseAssets(params);
-  } catch {
-    refreshStatus = 'and the refresh failed';
-  }
-  const missing = missingIds(assets);
+  const refreshed = await releaser.listReleaseAssets(params);
+  const missing = missingReceipts(refreshed, receipts, digests);
   if (missing.size) {
-    console.warn(
-      `The asset listing for release ${release.id} is missing uploaded IDs ${[...missing].join(', ')} ${refreshStatus}. ` +
-        'These assets are omitted from the assets output. Verify the release and check for competing publishers.',
+    throw new Error(
+      `Release ${release.id} is missing uploaded asset IDs ${[...missing].join(', ')} after refresh. Verify the inventory before rerunning.`,
     );
   }
-  return assets;
+  return refreshed;
 };

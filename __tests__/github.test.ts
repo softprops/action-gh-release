@@ -14,7 +14,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { inspect } from 'node:util';
-import { afterEach, assert, describe, expect, it, vi } from 'vitest';
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const acceptedUpload =
   (asset: Release['assets'][number]): Releaser['uploadReleaseAsset'] =>
@@ -337,7 +337,7 @@ describe('github', () => {
       assets: [],
     };
 
-    const uploadedAssetIds = new Set([7]);
+    const uploadedAssetIds = new Map([[7, { name: 'action.zip', size: undefined }]]);
     const digests = new Map([[7, `sha256:${'a'.repeat(64)}`]]);
 
     it('fails on mismatched published bytes before a later listing can hide them', async () => {
@@ -357,7 +357,16 @@ describe('github', () => {
         .mockResolvedValueOnce([{ id: 7, name: 'asset', digest: `sha256:${'0'.repeat(64)}` }]);
       const releaser = createReleaser({ listReleaseAssets: list });
       await expect(
-        listReleaseAssets(config, releaser, releaseToInspect, new Set([7, 8]), digests),
+        listReleaseAssets(
+          config,
+          releaser,
+          releaseToInspect,
+          new Map([
+            [7, { name: 'asset', size: 0 }],
+            [8, { name: 'other', size: 1 }],
+          ]),
+          digests,
+        ),
       ).rejects.toThrow('SHA-256 mismatch');
       expect(list).toHaveBeenCalledOnce();
     });
@@ -2647,12 +2656,16 @@ describe('github', () => {
       'only retries a failed label PATCH against its own ID (visible ID %i)',
       async (id) => {
         vi.useFakeTimers({ toFake: ['setTimeout'] });
-        const receipt = { id: 1, name: 'normalized.txt', label: null };
+        const dir = mkdtempSync(join(tmpdir(), 'gh-label-'));
+        onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+        const file = join(dir, 'release notes.txt');
+        writeFileSync(file, 'content');
+        const receipt = { id: 1, name: 'release.notes.txt', label: null };
         const update = vi
           .fn()
           .mockRejectedValueOnce({ status: 404 })
           .mockResolvedValue({
-            data: { ...receipt, id, label: 'release.txt' },
+            data: { ...receipt, id, label: 'release notes.txt' },
           });
         const releaser = createReleaser({
           uploadReleaseAsset: acceptedUpload(receipt),
@@ -2663,7 +2676,7 @@ describe('github', () => {
           config,
           releaser,
           'https://uploads.example.test/assets',
-          '__tests__/release.txt',
+          file,
           [],
           1,
         );
@@ -2673,12 +2686,16 @@ describe('github', () => {
         expect(update.mock.calls.map(([params]) => params.asset_id)).toEqual(
           id === 1 ? [1, 1] : [1],
         );
-        expect(result).toEqual(id === 1 ? { ...receipt, label: 'release.txt' } : receipt);
+        expect(result).toEqual(id === 1 ? { ...receipt, label: 'release notes.txt' } : receipt);
       },
     );
 
     it('does not substitute a different asset ID returned by a label PATCH', async () => {
-      const receipt = { id: 1, name: 'normalized.txt' };
+      const dir = mkdtempSync(join(tmpdir(), 'gh-label-'));
+      onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+      const file = join(dir, 'release notes.txt');
+      writeFileSync(file, 'content');
+      const receipt = { id: 1, name: 'release.notes.txt' };
       const releaser = createReleaser({
         uploadReleaseAsset: acceptedUpload(receipt),
         updateReleaseAsset: vi.fn().mockResolvedValue({ data: { ...receipt, id: 2 } }),
@@ -2687,7 +2704,7 @@ describe('github', () => {
         config,
         releaser,
         'https://uploads.example.test/assets',
-        '__tests__/release.txt',
+        file,
         [],
         1,
       );

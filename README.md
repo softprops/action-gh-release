@@ -288,7 +288,10 @@ same name is visible. Label restoration is best effort and only updates the
 asset ID returned by the upload.
 When the provider supplies a SHA-256 digest, the action compares it with the
 bytes streamed to that upload. A mismatch fails the step without another write.
-A digest visible only in the final listing may reveal a mismatch after publication.
+Before publishing a draft the action checks upload receipts against the release
+inventory, including any available SHA-256 digests. A mismatch, inconsistent
+identity, or missing upload blocks publication. This cannot undo writes to an
+already published release or prevent changes after verification.
 Providers without SHA-256 digests retain normal upload behavior; a successful
 response is not independent proof of the stored bytes.
 
@@ -324,9 +327,10 @@ The following outputs can be accessed via `${{ steps.<step-id>.outputs }}` from 
 | `body`       | String | Final release body returned by the API, or an empty string if the body is null or absent. |
 | `assets`     | String | JSON array containing information about each updated (newly uploaded or overwritten) asset, in the format given [here](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) (minus the `uploader` field) |
 
-If an uploaded ID is missing from the final listing, the action refreshes once
-and warns if it is still absent. `assets` contains only the matching entries
-returned by the server, not a fallback URL from an unpublished draft.
+If an uploaded ID is missing from the inventory, the action refreshes once
+and fails if it is still absent. After publishing, `assets` uses the published
+response or a fresh listing, never the draft's temporary download URL.
+A current asset ID does not invalidate caches of a previously used public URL.
 
 To run a later step only when the `release` step created a release, use
 `if: steps.release.outputs.created == 'true'`. This checks creation, not publication.
