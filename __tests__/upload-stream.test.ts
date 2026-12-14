@@ -390,13 +390,9 @@ describe('release asset upload transport', () => {
     },
   );
 
-  it.each([
-    { matchPage: 1, expected: [1] },
-    { matchPage: 2, expected: [1, 2] },
-    { matchPage: null, expected: [1, 2, 3] },
-  ])(
-    'stops conflict recovery at label match on page $matchPage',
-    async ({ matchPage, expected }) => {
+  it.each([1, 2, null])(
+    'does not scan or delete after a conflict (matching label on page %s)',
+    async (matchPage) => {
       const fixture = fixtures[0];
       const pages: number[] = [];
       const deleted: string[] = [];
@@ -427,15 +423,10 @@ describe('release asset upload transport', () => {
         const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
         const releaser = new GitHubReleaser(getOctokit(config.github_token, { baseUrl }));
         const result = upload(config, releaser, uploads.uploadUrl, fixture.path, [], 1);
-        if (matchPage === null) {
-          await expect(result).rejects.toMatchObject({ status: 422 });
-          expect(deleted).toEqual([]);
-        } else {
-          await expect(result).resolves.toMatchObject({ name: fixture.name });
-          expect(deleted).toEqual([`/repos/owner/repo/releases/assets/${matchPage}`]);
-        }
-        expect(pages).toEqual(expected);
-        pages.length = 0;
+        await expect(result).rejects.toMatchObject({ status: 422 });
+        expect(uploads.receipts.map(({ digest }) => digest)).toEqual([fixture.digest]);
+        expect(deleted).toEqual([]);
+        expect(pages).toEqual([]);
         const inventory = await releaser.listReleaseAssets({
           owner: 'owner',
           repo: 'repo',
@@ -449,37 +440,30 @@ describe('release asset upload transport', () => {
     },
   );
 
-  it('opens a fresh upload body after an already-exists response', async () => {
+  it('closes the original body without reopening after an already-exists response', async () => {
     const fixture = fixtures[0];
     const { server, uploadUrl, receipts } = await startUploadServer((index) =>
       index === 0 ? 422 : 201,
     );
     const releaser = new GitHubReleaser(getOctokit(config.github_token));
-    vi.spyOn(releaser, 'listReleaseAssets').mockResolvedValue([{ id: 9, name: fixture.name }]);
+    const list = vi
+      .spyOn(releaser, 'listReleaseAssets')
+      .mockResolvedValue([{ id: 9, name: fixture.name }]);
     const deleteReleaseAsset = vi
       .spyOn(releaser, 'deleteReleaseAsset')
       .mockResolvedValue(undefined);
     openFile.mockClear();
 
     try {
-      await expect(upload(config, releaser, uploadUrl, fixture.path, [], 1)).resolves.toEqual({
-        id: 123,
-        name: fixture.name,
+      await expect(upload(config, releaser, uploadUrl, fixture.path, [], 1)).rejects.toMatchObject({
+        status: 422,
       });
-      expect(receipts).toHaveLength(2);
-      expect(receipts.map(({ size }) => size)).toEqual([fixture.size, fixture.size]);
-      expect(receipts.map(({ digest }) => digest)).toEqual([fixture.digest, fixture.digest]);
-      expect(openFile).toHaveBeenCalledTimes(2);
-      expect(deleteReleaseAsset).toHaveBeenCalledWith({
-        owner: 'owner',
-        repo: 'repo',
-        release_id: 1,
-        asset_id: 9,
-      });
-      for (const result of openFile.mock.results) {
-        const fileHandle = await result.value;
-        await expect(fileHandle.stat()).rejects.toMatchObject({ code: 'EBADF' });
-      }
+      expect(receipts.map(({ size }) => size)).toEqual([fixture.size]);
+      expect(receipts.map(({ digest }) => digest)).toEqual([fixture.digest]);
+      expect(openFile).toHaveBeenCalledOnce();
+      expect(list).not.toHaveBeenCalled();
+      expect(deleteReleaseAsset).not.toHaveBeenCalled();
+      await expectLastFileHandleClosed();
     } finally {
       await closeServer(server);
     }
@@ -522,23 +506,25 @@ describe('release asset upload transport', () => {
     'does not repeat deletion after a replacement POST returns %i',
     async (status) => {
       const fixture = fixtures[0];
-      const { server, uploadUrl, receipts } = await startUploadServer(
-        (index) => [422, status, 201][index] ?? 201,
+      const { server, uploadUrl, receipts } = await startUploadServer((index) =>
+        index === 0 ? status : 201,
       );
       const releaser = new GitHubReleaser(getOctokit(config.github_token));
       // A later conflict can belong to a different writer. Its asset is not ours to delete.
-      vi.spyOn(releaser, 'listReleaseAssets')
-        .mockResolvedValueOnce([{ id: 9, name: fixture.name }])
-        .mockResolvedValue(status === 422 ? [{ id: 10, name: fixture.name }] : []);
+      const list = vi
+        .spyOn(releaser, 'listReleaseAssets')
+        .mockResolvedValue([{ id: 10, name: fixture.name }]);
       const remove = vi.spyOn(releaser, 'deleteReleaseAsset').mockResolvedValue(undefined);
 
       try {
         await expect(
-          upload(config, releaser, uploadUrl, fixture.path, [], 1),
+          upload(config, releaser, uploadUrl, fixture.path, [{ id: 9, name: fixture.name }], 1),
         ).rejects.toMatchObject({
           status,
         });
-        expect(receipts.map(({ method }) => method)).toEqual(['POST', 'POST']);
+        expect(list).not.toHaveBeenCalled();
+        expect(receipts.map(({ method }) => method)).toEqual(['POST']);
+        await expectLastFileHandleClosed();
         expect(remove.mock.calls.map(([asset]) => asset.asset_id)).toEqual([9]);
       } finally {
         await closeServer(server);

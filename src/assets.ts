@@ -2,12 +2,7 @@ import { basename } from 'path';
 import type { Snapshot } from './upload-queue';
 import type { Release, Releaser, RemoteAsset, AssetMatcher } from './github';
 import { alignAssetName, type Config } from './util';
-import {
-  getErrorStatus,
-  getErrorMessage,
-  getResponseData,
-  hasValidationErrorCode,
-} from './api-errors';
+import { getErrorStatus, getErrorMessage, getResponseData } from './api-errors';
 import { readWithBackoff, sleep } from './retry';
 import {
   prepareFile,
@@ -16,8 +11,64 @@ import {
   checkDigest,
   type UploadedFile,
 } from './upload-transport';
-const releaseAssetMatchesName = (name: string, asset: RemoteAsset): boolean =>
-  asset.name === name || asset.name === alignAssetName(name) || asset.label === name;
+export function validateAssetPaths(files: readonly string[]) {
+  const names = new Set<string>();
+  for (const file of files) {
+    const name = alignAssetName(basename(file));
+    if (names.has(name)) throw new Error(`Asset name collision: multiple paths target ${name}`);
+    names.add(name);
+  }
+}
+
+// The release snapshot is the authorization boundary. A display label can
+// signal an uncertain match but cannot authorize deleting its owner.
+export function planAssets(
+  files: readonly string[],
+  assets: readonly RemoteAsset[],
+  overwrite: boolean,
+) {
+  const byName = new Map<string, RemoteAsset | null>();
+  const labels = new Map<string, RemoteAsset>();
+  const ids = new Set<number>();
+  const duplicates = new Set<number>();
+  for (const asset of assets) {
+    byName.set(asset.name, byName.has(asset.name) ? null : asset);
+    if (asset.label) labels.set(asset.label, asset);
+    if (ids.has(asset.id)) duplicates.add(asset.id);
+    ids.add(asset.id);
+  }
+  const targets = new Map<string, RemoteAsset>();
+  for (const file of files) {
+    const name = basename(file);
+    const canonical = alignAssetName(name);
+    const exact = byName.get(name);
+    const normalized = byName.get(canonical);
+    const match = exact ?? normalized;
+    if (!overwrite) {
+      const skip = match ?? labels.get(name);
+      if (skip) targets.set(file, skip);
+      continue;
+    }
+    if (
+      exact === null ||
+      normalized === null ||
+      (exact && normalized && exact !== normalized) ||
+      (!match && labels.has(name)) ||
+      (match && duplicates.has(match.id)) ||
+      (!exact && normalized?.label && normalized.label !== name)
+    ) {
+      throw new Error(
+        `Ambiguous release asset ${name}; refusing to delete. Check asset names and labels.`,
+      );
+    }
+    if (match) {
+      if (!Number.isSafeInteger(match.id) || match.id <= 0)
+        throw new Error(`Invalid release asset ID for ${name}; refusing to delete`);
+      targets.set(file, match);
+    }
+  }
+  return targets;
+}
 
 const isImmutableReleaseAssetUploadFailure = (error: unknown): boolean => {
   const errorStatus = getErrorStatus(error);
@@ -39,18 +90,16 @@ export const upload = async (
   releaser: Releaser,
   url: string,
   path: string,
-  currentAssets: RemoteAsset[],
+  target: RemoteAsset[] | RemoteAsset | undefined,
   releaseId: number,
-  receipts?: { replaced: Set<number>; digests: Map<number, string> },
+  receipts?: { digests: Map<number, string> },
   read?: Snapshot,
 ): Promise<RemoteAsset | null> => {
   const [owner, repo] = config.github_repository.split('/');
   const name = basename(path);
-  const currentAsset = currentAssets.find(
-    // GitHub can rewrite uploaded asset names, so compare against both the raw name
-    // GitHub returns and the restored label we set when available.
-    (currentAsset) => releaseAssetMatchesName(name, currentAsset),
-  );
+  const currentAsset = Array.isArray(target)
+    ? planAssets([path], target, config.input_overwrite_files !== false).get(path)
+    : target;
   if (currentAsset && config.input_overwrite_files === false) {
     console.log(`Asset ${name} already exists and overwrite_files is false...`);
     return null;
@@ -58,7 +107,8 @@ export const upload = async (
   const mime = mimeOrDefault(path);
   const endpoint = new URL(url);
   endpoint.searchParams.append('name', name);
-  const findReleaseAsset = async (matches: AssetMatcher, attempts: number = 3) => {
+  const findReleaseAsset = async (matches: AssetMatcher) => {
+    const attempts = 3;
     if (releaseId === undefined) {
       return undefined;
     }
@@ -155,38 +205,12 @@ export const upload = async (
       await sendFile(releaser, config.github_token, endpoint, name, mime, prepared),
     );
   } catch (error: unknown) {
-    const errorStatus = getErrorStatus(error);
-
     if (isImmutableReleaseAssetUploadFailure(error)) {
       throw new Error(immutableReleaseAssetUploadMessage(name, config.input_prerelease));
     }
 
-    // A failed POST has no receipt. A same-name listing can be stale even
-    // with one publisher; it cannot establish that these bytes were uploaded.
-    if (
-      config.input_overwrite_files !== false &&
-      errorStatus === 422 &&
-      hasValidationErrorCode(error, 'already_exists') &&
-      releaseId !== undefined
-    ) {
-      console.log(
-        `⚠️ Asset ${name} already exists (race condition), refreshing assets and retrying once...`,
-      );
-      const latestAsset = await findReleaseAsset(
-        (currentAsset) => releaseAssetMatchesName(name, currentAsset),
-        1,
-      );
-      if (latestAsset) {
-        const previousDigest = receipts?.digests.get(latestAsset.id);
-        if (previousDigest) checkDigest(latestAsset, previousDigest);
-        const replacement = await prepare(latestAsset);
-        receipts?.replaced.add(latestAsset.id);
-        return await handleUploadedAsset(
-          await sendFile(releaser, config.github_token, endpoint, name, mime, replacement),
-        );
-      }
-    }
-
+    // A 422 is not authorization to delete a newly discovered asset, even
+    // when its name matches. The upload stream may also have been consumed.
     throw error;
   }
 };

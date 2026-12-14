@@ -4,6 +4,7 @@ This release adds three outputs for downstream steps and makes asset uploads saf
 
 - Use `created` and `tag_name` to distinguish a newly created release from a reused one, and `body` to read the final release notes (#900, #901).
 - Replacement now checks the local file before deleting the old asset. Parallel uploads are bounded and active uploads finish before an error is reported. Replacement is still non-atomic; use one publisher per release (#888, #889).
+- Reject conflicting local asset names and ambiguous replacements. A display label or duplicate-upload error no longer authorizes deleting another asset.
 - Preserve omitted titles, distinguish note-generation errors from missing releases, and keep all 125,000 Unicode characters before truncating with a warning (#892, #893, #895).
 - Improve retry diagnostics and transient read handling. Asset recovery can stop at the matching page; incomplete output listings are refreshed once and unresolved IDs produce a warning (#891, #894, #896, #897).
 - Reject failed POSTs and mismatched digests instead of claiming an unconfirmed asset. Label recovery only touches the uploaded ID. Providers without digests remain supported (#905, #906).

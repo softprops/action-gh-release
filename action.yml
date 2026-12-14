@@ -31,7 +31,7 @@ inputs:
     description: "Base directory to resolve 'files' globs against. Defaults to the workspace root used by the action step."
     required: false
   overwrite_files:
-    description: "Overwrite existing files with the same name. Defaults to true. Replacement is not atomic. A failed upload or a mismatched provider SHA-256 digest fails the step."
+    description: "Overwrite existing files with the same name. Defaults to true. Conflicting local names and ambiguous replacement targets fail. A display label alone never authorizes deletion. Replacement is not atomic. A failed upload or a mismatched provider SHA-256 digest fails the step."
     required: false
     default: 'true'
   fail_on_unmatched_files:

@@ -29,7 +29,7 @@ function releaseStore(seed?: string) {
   const inventory = (): Snapshot => [...stored].map(([id, asset]) => ({ id, name: asset.name }));
   const contents = () => [...stored.values()].map(({ bytes }) => bytes);
   const releaser = new GitHubReleaser(getOctokit(config.github_token));
-  vi.spyOn(releaser, 'listReleaseAssets').mockImplementation(async () => inventory());
+  const list = vi.spyOn(releaser, 'listReleaseAssets').mockImplementation(async () => inventory());
   const remove = vi
     .spyOn(releaser, 'deleteReleaseAsset')
     .mockImplementation(async ({ asset_id }) => {
@@ -51,7 +51,7 @@ function releaseStore(seed?: string) {
     });
   const write = (path: string, snapshot: Snapshot, overwrite: boolean) =>
     upload({ ...config, input_overwrite_files: overwrite }, releaser, url, path, snapshot, 1);
-  return { write, inventory, contents, remove, post };
+  return { write, inventory, contents, remove, post, list };
 }
 
 describe('writers with the same release asset snapshot', () => {
@@ -71,18 +71,19 @@ describe('writers with the same release asset snapshot', () => {
   });
 
   it.each(['equal', 'different'])(
-    'retains a submitted payload after successful overlapping writes with %s bytes',
+    'rejects the stale writer and preserves the first upload with %s bytes',
     async (kind) => {
       const store = releaseStore();
       // Both workers read before either writes. Deliver their POSTs in order; no sleeps or scheduler assumptions.
       const snapshot = store.inventory();
       await store.write(a, snapshot, true);
-      await store.write(kind === 'equal' ? a : b, snapshot, true);
-      const contents = store.contents();
-      expect(contents).toHaveLength(1);
-      const submitted =
-        kind === 'equal' ? [Buffer.from('first')] : [Buffer.from('first'), Buffer.from('other')];
-      expect(submitted).toContainEqual(contents[0]);
+      await expect(store.write(kind === 'equal' ? a : b, snapshot, true)).rejects.toMatchObject({
+        status: 422,
+      });
+      expect(store.post).toHaveBeenCalledTimes(2);
+      expect(store.list).not.toHaveBeenCalled();
+      expect(store.remove).not.toHaveBeenCalled();
+      expect(store.contents()).toEqual([Buffer.from('first')]);
     },
   );
 
@@ -91,6 +92,8 @@ describe('writers with the same release asset snapshot', () => {
     const snapshot = store.inventory();
     await store.write(a, snapshot, false);
     await expect(store.write(b, snapshot, false)).rejects.toMatchObject({ status: 422 });
+    expect(store.post).toHaveBeenCalledTimes(2);
+    expect(store.list).not.toHaveBeenCalled();
     expect(store.remove).not.toHaveBeenCalled();
     expect(store.contents()).toEqual([Buffer.from('first')]);
   });
@@ -110,6 +113,9 @@ describe('writers with the same release asset snapshot', () => {
     const snapshot = store.inventory();
     await store.write(a, snapshot, true);
     await expect(store.write(b, snapshot, true)).rejects.toMatchObject({ status: 404 });
+    expect(store.remove.mock.calls.map(([params]) => params.asset_id)).toEqual([1, 1]);
+    expect(store.list).not.toHaveBeenCalled();
+    expect(store.post).toHaveBeenCalledOnce();
     expect(store.contents()).toEqual([Buffer.from('first')]);
   });
 });
