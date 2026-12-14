@@ -278,11 +278,17 @@ takes precedence over unrelated display labels. A label alone is not
 permission to delete. Resolve ambiguous names manually; an upload conflict
 never authorizes deleting another asset.
 
-The action opens a replacement file before deleting the existing asset, but a
-failed upload can still leave it missing. Parallel uploads stop scheduling new
-files on failure and wait for active uploads to finish. Inspect the release
-before rerunning a failed publish; the server may have accepted a write even
-when the runner did not receive a response.
+The action opens a replacement file before deleting the original. At most
+eight replacements can be unresolved in one invocation. On a terminal upload
+or delete failure it stops admitting deletions and lets started work finish,
+including uploads whose originals have already been deleted. A failed upload
+can leave the name missing. This is **not** a limit of eight files lost across
+a run or repeated interruptions; successful replacement also removes the old ID.
+
+Before rerunning, inspect the reported original IDs and current release inventory.
+Check contents by asset ID, not just a cached download URL. The provider may have
+accepted a write without returning a response. Rerunning with the intended files
+can restore missing names, not previous versions or IDs.
 A failed upload is not treated as successful just because an asset with the
 same name is visible. Label restoration is best effort and only updates the
 asset ID returned by the upload.

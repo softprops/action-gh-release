@@ -9,6 +9,7 @@ import {
 } from './api-errors';
 import { planCreation, planUpdate } from './metadata';
 import { planReleaseAssets } from './assets';
+import type { ReplacementGate } from './replacement';
 import { Config, errorMessage, isTag, normalizeTagName, releaseBody } from './util';
 
 type GitHub = InstanceType<typeof GitHub>;
@@ -220,7 +221,10 @@ function limitedBody(input: string): string {
 
 export class GitHubReleaser implements Releaser {
   github: GitHub;
-  constructor(github: GitHub) {
+  constructor(
+    github: GitHub,
+    private readonly admission?: ReplacementGate,
+  ) {
     this.github = github;
   }
 
@@ -404,9 +408,22 @@ export class GitHubReleaser implements Releaser {
     release_id: number;
     asset_id: number;
   }): Promise<void> {
+    const send = () => this.deleteAssetById(params);
+    return this.admission ? this.admission.remove(params, send) : send();
+  }
+
+  private async deleteAssetById(params: {
+    owner: string;
+    repo: string;
+    release_id: number;
+    asset_id: number;
+  }) {
     const { release_id, ...githubParams } = params;
     try {
-      await this.github.rest.repos.deleteReleaseAsset(githubParams);
+      await this.github.rest.repos.deleteReleaseAsset({
+        ...githubParams,
+        ...(this.admission && { request: this.admission.request('delete') }),
+      });
     } catch (error: unknown) {
       if (getErrorStatus(error) !== 404) {
         throw error;
@@ -415,9 +432,10 @@ export class GitHubReleaser implements Releaser {
       try {
         await this.github.request(
           'DELETE /repos/{owner}/{repo}/releases/{release_id}/assets/{asset_id}',
-          params,
+          { ...params, ...(this.admission && { request: this.admission.request('fallback') }) },
         );
       } catch (fallbackError: unknown) {
+        if (this.admission?.isSuspension(fallbackError)) throw fallbackError;
         throw new AggregateError(
           [error, fallbackError],
           `Failed to delete release asset ${params.asset_id}. GitHub endpoint: ${errorMessage(
@@ -439,7 +457,10 @@ export class GitHubReleaser implements Releaser {
     name: string;
     label: string;
   }): Promise<{ data: RemoteAsset }> {
-    return await this.github.rest.repos.updateReleaseAsset(params);
+    return await this.github.rest.repos.updateReleaseAsset({
+      ...params,
+      ...(this.admission && { request: this.admission.request('label') }),
+    });
   }
 
   async uploadReleaseAsset(params: {
@@ -455,7 +476,7 @@ export class GitHubReleaser implements Releaser {
     return this.github.request<RemoteAsset>({
       method: 'POST',
       url: params.url,
-      ...(buffered && { request: { redirect: 'error' } }),
+      request: this.admission?.request('upload') ?? { redirect: 'error' },
       headers: {
         ...(!buffered && { 'content-length': `${params.size}` }),
         'content-type': params.mime,

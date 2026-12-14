@@ -11,8 +11,11 @@ import {
 } from './assets';
 import { errorMessage, isTag, parseConfig, paths, unmatchedPatterns, uploadUrl } from './util';
 import { requestBudget, uploadQueue } from './upload-queue';
+import { ReplacementGate, replacementLimit } from './replacement';
+import { checkDigest } from './upload-transport';
 
 export async function run(): Promise<void> {
+  const admission = new ReplacementGate();
   try {
     const config = parseConfig(env);
     if (!config.input_tag_name && !isTag(config.github_ref) && !config.input_draft) {
@@ -29,7 +32,7 @@ export async function run(): Promise<void> {
       });
     }
 
-    const releaser = new GitHubReleaser(getOctokit(config.github_token));
+    const releaser = new GitHubReleaser(getOctokit(config.github_token), admission);
     const budget =
       config.input_files?.length && !config.input_preserve_order ? requestBudget() : undefined;
     const sizes = new Map<string, number>();
@@ -53,6 +56,12 @@ export async function run(): Promise<void> {
     const digests = new Map<number, string>();
     if (files.length) {
       const targets = planReleaseAssets(files, rel, config.input_overwrite_files !== false);
+      if (config.input_overwrite_files !== false)
+        admission.authorize(
+          config.github_repository,
+          rel.id,
+          Array.from(targets.values(), (asset) => asset.id),
+        );
       const receipts = { digests, originals: new Set(rel.assets.map((asset) => asset.id)) };
       const url = uploadUrl(rel.upload_url);
       await uploadQueue(
@@ -60,19 +69,31 @@ export async function run(): Promise<void> {
         sizes,
         !!config.input_preserve_order,
         async (path, read) => {
-          const asset = await upload(
-            config,
-            releaser,
-            url,
-            path,
-            targets.get(path),
-            rel.id,
-            receipts,
-            read,
-          );
-          if (asset) uploaded.set(asset.id, { name: asset.name, size: asset.size });
+          const target = targets.get(path);
+          const asset = await upload(config, releaser, url, path, target, rel.id, receipts, read);
+          if (!asset) return;
+          const receipt = { name: asset.name, size: asset.size };
+          uploaded.set(asset.id, receipt);
+          if (target) {
+            const digest = digests.get(asset.id);
+            let verified = !!digest && checkDigest(asset, digest) === 'verified';
+            // With no receipt digest, verify the new ID against the provider
+            // before reusing capacity. A small set can use the final listing.
+            if (!verified && targets.size > replacementLimit) {
+              await listReleaseAssets(
+                config,
+                releaser,
+                rel,
+                new Map([[asset.id, receipt]]),
+                digests,
+              );
+              verified = true;
+            }
+            admission.received(target.id, verified);
+          }
         },
         budget,
+        admission,
       );
     }
 
@@ -80,6 +101,7 @@ export async function run(): Promise<void> {
     let inventory = uploaded.size
       ? await listReleaseAssets(config, releaser, rel, uploaded, digests)
       : [];
+    admission.reconciled();
     console.log('Finalizing release...');
     const before = rel;
     rel = await finalizeRelease(config, releaser, rel, releaseWasCreated);
@@ -113,6 +135,7 @@ export async function run(): Promise<void> {
     setOutput('upload_url', rel.upload_url);
     setOutput('body', rel.body ?? '');
   } catch (error: unknown) {
+    admission.warnUnresolved();
     setFailed(errorMessage(error));
   }
 }

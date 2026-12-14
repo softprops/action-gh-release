@@ -1,7 +1,9 @@
 import { execFile } from 'node:child_process';
 import { open } from 'node:fs/promises';
 
-const FILES = 8;
+import { replacementLimit, type ReplacementGate } from './replacement';
+
+const FILES = replacementLimit;
 const MAX_SMALL = 16 * 1024;
 const REQUESTS = 96;
 
@@ -50,6 +52,7 @@ export async function uploadQueue(
   ordered: boolean,
   publish: (path: string, read?: Snapshot) => Promise<void>,
   budget?: Promise<number>,
+  admission?: ReplacementGate,
 ): Promise<void> {
   let failure: { error: unknown } | undefined;
   const small: string[] = [];
@@ -68,8 +71,8 @@ export async function uploadQueue(
       : FILES;
 
   async function worker(index: number) {
-    // A lease spans the stream or the short snapshot read. For replacement,
-    // keep it until the POST settles, even on a 422 recovery of an earlier POST.
+    // A replacement keeps its lease through receipt validation. Failed
+    // operations remain unresolved in the admission gate after workers drain.
     let held = false;
     function release() {
       if (!held) return;
@@ -88,6 +91,7 @@ export async function uploadQueue(
     }
     function checkFailure() {
       if (failure) throw failure.error;
+      admission?.ensureOpen();
     }
     const read: Snapshot = async (path, replacing) => {
       if (!held) await acquire();
@@ -97,7 +101,7 @@ export async function uploadQueue(
       if (!replacing) release();
       return data;
     };
-    while (!failure) {
+    while (!failure && !admission?.closed) {
       // Prefer both classes, then lend idle capacity to the remaining class.
       // Only the first eight workers can own streams.
       const stream =
@@ -115,7 +119,10 @@ export async function uploadQueue(
           await publish(small[nextSmall++], read);
         } else return;
       } catch (error) {
-        failure ??= { error };
+        // A queued request denied by the gate must not mask the provider's
+        // error while its response body is still being read.
+        if (!admission?.isSuspension(error)) failure ??= { error };
+        admission?.stop();
       } finally {
         release();
       }
@@ -124,4 +131,5 @@ export async function uploadQueue(
   const limit = ordered ? 1 : Math.min(requests, small.length + Math.min(FILES, streams.length));
   await Promise.all(Array.from({ length: limit }, (_, i) => worker(i)));
   if (failure) throw failure.error;
+  admission?.ensureOpen();
 }
