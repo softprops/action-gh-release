@@ -6,6 +6,11 @@ import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import { ReplacementGate } from '../src/replacement';
+import { upload } from '../src/assets';
+import type { Config } from '../src/util';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const target = (asset_id: number) => ({ owner: 'owner', repo: 'repo', release_id: 71, asset_id });
 const plan = () => {
@@ -159,6 +164,68 @@ describe('replacement authorization', () => {
         warning.mockRestore();
         server.close();
         server.closeAllConnections();
+      }
+    },
+  );
+
+  it.each(['before', 'after'])(
+    'fails closed when a replacement upload is interrupted %s the provider commits it',
+    async (point) => {
+      const dir = await mkdtemp(join(tmpdir(), 'interrupted-'));
+      const [first, second] = [join(dir, 'first.bin'), join(dir, 'second.bin')];
+      await writeFile(first, Buffer.alloc(4096, 1));
+      await writeFile(second, Buffer.alloc(16, 2));
+      const calls: string[] = [];
+      const committed: number[] = [];
+      const server = createServer((req, res) => {
+        calls.push(`${req.method} ${req.url}`);
+        if (req.method === 'DELETE') return void res.writeHead(204).end();
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => {
+          chunks.push(chunk);
+          if (point === 'before') req.socket.destroy();
+        });
+        // The provider stores the asset, then the response is lost.
+        req.on('end', () => {
+          if (point === 'before') return;
+          committed.push(Buffer.concat(chunks).length);
+          req.socket.destroy();
+        });
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const gate = plan();
+      const api = new GitHubReleaser(getOctokit('fixture', { baseUrl: base }), gate);
+      const config = {
+        github_token: 'fixture',
+        github_repository: 'owner/repo',
+        input_overwrite_files: true,
+      } as Config;
+      const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const url = `${base}/uploads/71/assets`;
+        await expect(
+          upload(config, api, url, first, { id: 1, name: 'first.bin' }, 71),
+        ).rejects.toThrow();
+        await expect(
+          upload(config, api, url, second, { id: 2, name: 'second.bin' }, 71),
+        ).rejects.toThrow(/suspended/);
+        // One DELETE and one POST: no replay, no cleanup of a possibly committed asset.
+        expect(calls).toEqual([
+          'DELETE /repos/owner/repo/releases/assets/1',
+          'POST /uploads/71/assets?name=first.bin',
+        ]);
+        expect(committed).toEqual(point === 'after' ? [4096] : []);
+        gate.warnUnresolved();
+        expect(warning).toHaveBeenCalledWith(
+          expect.stringMatching(/71.*1 \(deleted; upload unconfirmed\).*may have committed/),
+        );
+      } finally {
+        warning.mockRestore();
+        server.close();
+        server.closeAllConnections();
+        await rm(dir, { recursive: true, force: true });
       }
     },
   );
