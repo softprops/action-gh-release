@@ -1,0 +1,16 @@
+dist/index.js
+  h_9df9c32c3f321d 2-3,5,14,22,26-27,29,34,40-41,45-46,48-51,53,62,64
+src/upload-queue.ts
+  h_9df9c32c3f321d 6,64-67,76-84,86-90,97-113,125-131,147-164
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "5636bfd82a46dbbc0b510e4c9453afce17e90364",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
