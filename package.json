@@ -27,7 +27,7 @@
   "dependencies": {
     "@actions/core": "^3.0.1",
     "@actions/github": "^9.1.1",
-    "glob": "^15.0.0",
+    "glob": "^15.0.3",
     "mime-types": "^3.0.2"
   },
   "devDependencies": {
