@@ -17,9 +17,7 @@ permissions:
 
 env:
   # Reviewed testbed revision. Update it in the PR that needs new expectations.
-  TESTBED_SHA: 8679efe1d78340c34ee14485fcd0cf197465a0b8
-  # Regression groups that this branch already satisfies.
-  REGRESSIONS: names states publish labels
+  TESTBED_SHA: e9f4648cfb5543828c82392b6d311d9d598c3a92
 
 jobs:
   contracts:
@@ -57,5 +55,4 @@ jobs:
           CONTRACTS: ${{ matrix.drivers }}
         run: |
           root=$(node -p 'process.cwd()')
-          read -ra groups <<< "$REGRESSIONS"
-          bash testbed/scripts/contracts.sh "$root/action" "$(git -C action rev-parse HEAD)" "${groups[@]}"
+          bash testbed/scripts/contracts.sh "$root/action" "$(git -C action rev-parse HEAD)"

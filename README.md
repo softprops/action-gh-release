@@ -250,6 +250,12 @@ The following are optional as `step.with` keys
 | `append_body`              | Boolean | Append to existing body instead of overwriting it                                                                                                                                                                                                                                                                                                                                                                                               |
 | `make_latest`              | String  | Specifies whether this release should be set as the latest release for the repository. Drafts and prereleases cannot be set as latest. Can be `true`, `false`, or `legacy`. Uses GitHub api defaults if not provided                                                                                                                                                                                                                            |
 
+Boolean inputs accept `true` or `false` in any letter case, with or without
+surrounding spaces. Any other value, such as `yes` or `1`, is treated as `false`
+and logs a warning that names the effect. For example, `draft: 'yes'` publishes the
+release, and `overwrite_files: 'no'` keeps existing assets. **v3.2.0 will fail the
+step instead**, so replace these values now. An omitted or empty input keeps its default.
+
 The combined release body, including generated notes, is limited to 125,000 Unicode
 code points. The action warns and truncates longer text before sending it.
 

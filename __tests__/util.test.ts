@@ -12,9 +12,10 @@ import {
   storedAssetName,
   unmatchedPatterns,
   uploadUrl,
+  type Config,
 } from '../src/util';
 
-import { assert, describe, expect, it } from 'vitest';
+import { assert, describe, expect, it, vi } from 'vitest';
 
 describe('util', () => {
   describe('uploadUrl', () => {
@@ -194,6 +195,64 @@ describe('util', () => {
       );
     });
   });
+  describe('boolean inputs', () => {
+    const inputs = [
+      ['draft', undefined, 'published'],
+      ['prerelease', undefined, 'regular release'],
+      ['preserve_order', undefined, 'parallel'],
+      ['overwrite_files', undefined, 'kept'],
+      ['fail_on_unmatched_files', false, 'log a message'],
+      ['generate_release_notes', false, 'not be generated'],
+      ['append_body', false, 'replace'],
+    ] as const;
+    const parse = (name: string, value?: string) => {
+      const write = vi.spyOn(process.stdout, 'write').mockReset().mockReturnValue(true);
+      const env = value === undefined ? {} : { [`INPUT_${name.toUpperCase()}`]: value };
+      const parsed = parseConfig(env)[`input_${name}` as keyof Config];
+      const warnings = write.mock.calls.map(([text]) => String(text));
+      write.mockRestore();
+      return { parsed, warnings };
+    };
+
+    describe.each(inputs)('%s', (name, omitted, effect) => {
+      it.each([undefined, ''])('keeps its default for %j', (value) => {
+        expect(parse(name, value)).toEqual({ parsed: omitted, warnings: [] });
+      });
+      it.each(['true', 'True', 'TRUE', ' true ', '\ttRuE\r\n'])('accepts %j', (value) => {
+        expect(parse(name, value)).toEqual({ parsed: true, warnings: [] });
+      });
+      it.each(['false', 'False', 'FALSE', ' false\n'])('accepts %j', (value) => {
+        expect(parse(name, value)).toEqual({ parsed: false, warnings: [] });
+      });
+      it.each(['yes', 'no', 'on', '1', '0', 'truee', 'null', ' '])(
+        'treats %j as false with a warning',
+        (value) => {
+          const { parsed, warnings } = parse(name, value);
+          expect(parsed).toBe(false);
+          expect(warnings).toHaveLength(1);
+          expect(warnings[0]).toMatch(/^::warning::/);
+          expect(warnings[0]).toContain(`Input ${name} is ${JSON.stringify(value)}`);
+          expect(warnings[0]).toContain(effect);
+          expect(warnings[0]).toContain('v3.2.0');
+        },
+      );
+    });
+
+    it('bounds and escapes an unrecognized value', () => {
+      const { warnings } = parse('draft', `x\n::error::${'y'.repeat(500)}`);
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0].trimEnd()).not.toContain('\n');
+      expect(warnings[0].length).toBeLessThan(350);
+    });
+
+    it('warns about an unsupported make_latest value but still ignores it', () => {
+      expect(parse('make_latest', 'legacy')).toEqual({ parsed: 'legacy', warnings: [] });
+      const { parsed, warnings } = parse('make_latest', 'semver');
+      expect(parsed).toBeUndefined();
+      expect(warnings[0]).toContain('"true", "false" or "legacy"');
+    });
+  });
+
   describe('parseConfig', () => {
     const baseParsedConfig = {
       github_ref: '',
