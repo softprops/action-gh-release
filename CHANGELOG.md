@@ -1,3 +1,61 @@
+## 3.2.0
+
+This release can protect published releases from accidental changes, keeps unrelated drafts apart, and rejects input values that used to be misread. Creating a release is also about three seconds faster on GitHub.
+
+### Before upgrading
+
+If you use `@v3`, you get this release automatically. The following now fail before anything is sent to GitHub. One error lists every unsupported value.
+
+| Input | Now fails | What to do |
+| --- | --- | --- |
+| Boolean inputs | Anything except `true` or `false`, such as `yes`, `1`, `0`, `no` or only spaces | Such a value counted as `false`. Use `false` to keep that, or `true` if you meant it. v3.1.1 warns about it. |
+| `make_latest` | Anything except `true`, `false` or `legacy` | Such a value was ignored. Remove it to keep that. v3.1.1 warns about it. |
+| `repository` | Anything except `owner/name`, such as a URL or a trailing slash | Use `owner/name`. |
+| `body_path` | A file that cannot be read, without `body` or `generate_release_notes: true` | Fix the path. It is resolved from the workspace. For an optional file, use `${{ hashFiles('notes.md') && 'notes.md' \|\| '' }}`. |
+| `generate_release_notes` | `true` without a tag, even for a draft | Set `tag_name`. |
+
+Letter case and surrounding spaces do not matter, and empty or omitted inputs keep their defaults. `make_latest: True` was ignored before and is applied now.
+
+**Drafts without a tag.** A run without a tag now updates only a draft with exactly the same `name`. If the name changes on every run, for example because it contains a date, each run creates a new draft. If several drafts have that name, the step fails and lists them.
+
+**Logs.** Several log and error texts are different. Use the outputs instead of parsing the log.
+
+### Protect a published release
+
+```yaml
+- uses: softprops/action-gh-release@v3
+  with:
+    files: dist/*
+    fail_on_published_release: true
+```
+
+With this new input, the step fails before it changes or uploads anything if the tag already has a published release. Published prereleases count too. Drafts do not count, so a failed job can be rerun. It is a check, not a lock: runs that can overlap still need a concurrency group. The default is `false` (#938, #944).
+
+### Fixes
+
+- Never turn a published release back into a draft. If someone published a release while a run was updating it, the update could take it offline again. Earlier versions are affected (#946).
+- Reuse a draft without a tag only if its name matches. Before, a run could overwrite an unrelated draft (#935).
+- Replace and label assets again when `repository` holds a former repository name. This failed since v3.1.0 (#939).
+- Accept a release that another run published at the same moment, instead of failing with "Published releases must have a valid tag". This failed since v3.1.0. The action never repeats the rejected request, and warns that this run's `make_latest` or `prerelease` value may not have been applied (#942, #943).
+- Apply the requested name, notes and other fields when an older release becomes visible only after creating one (#935).
+- Retry temporary errors in all remaining release reads (#936).
+- Warn when `fail_on_unmatched_files` is `true` and `files` is empty. A later version will fail (#937, #945).
+- Explain a missing tag, a denied release write, and `files` patterns that match only directories, each with the fix (#939).
+
+### Performance
+
+- Create a release without a two-second wait. On GitHub, creating a draft with one small file took 3.3 to 4.0 seconds, compared with 6.4 to 7.5 seconds for v3.1.1 (#941).
+- Search each `files` pattern once instead of twice (#936).
+- On servers that do not report asset digests, check large replacements with far fewer requests. Replacing 200 files next to 1,000 others took 212 read requests instead of 2,412 (#936).
+
+Upload speed and the limit of eight unresolved replacements are unchanged.
+
+### Compatibility
+
+- One publisher per release is still the supported setup. GitHub has no atomic way to replace an asset, so runs that replace the same file at the same time can still lose it (#875).
+- Tested on GitHub.com with Linux, Windows and macOS runners, and with Gitea 1.24 and 1.26. GitHub Enterprise Server and live immutable releases were not tested.
+- The README now starts with four complete workflows, and there is a security policy (#940).
+
 ## 3.1.1
 
 This patch fixes regressions in 3.1.0. Reruns work again for files that GitHub renames, such as `pkg_1.0~rc1.deb`, `app (1).zip` or accented names, and an unclear response to the final publish request no longer fails a finished release.
