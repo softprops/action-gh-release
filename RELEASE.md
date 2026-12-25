@@ -29,15 +29,15 @@ Use this checklist when cutting a new `action-gh-release` release.
    - Wait for required checks and reviews.
    - Do not bypass branch protection or tag an unmerged release branch.
 7. After merge, fetch `origin/master` and resolve the exact merged release commit.
-   - Confirm that commit contains the expected package version and top changelog entry.
-   - When the PR is merged, qualify the **exact commit to tag**. A green PR build does not certify a different merge SHA.
-   - Follow the [testbed matrix and commands](https://github.com/ruitest2/action-gh-release-test/blob/main/TESTS.md). Resolve the previous stable annotated tag to its commit; run the applicable matrix against that SHA and the final release-candidate SHA. Run the action from its checkout **without** rebuilding it in the harness: consumers execute `dist/index.js`.
-   - Record action and harness SHAs, per-lane workflow links, expected baseline defects, skips with reasons, and fixture cleanup in a [version-specific regression journal](https://github.com/ruitest2/action-gh-release-test/tree/main/docs). A baseline failure explains a difference; it does not excuse an unexpected candidate failure. Hold the tag for any unexplained result, missing required lane, or leaked fixture.
-   - To reproduce a release smoke against either SHA, run `gh workflow run e2e.yml -R ruitest2/action-gh-release-test --ref main -f action_repository=softprops/action-gh-release -f action_ref="$SHA"`. This is a smoke test, not the entire qualification matrix.
-   - Run the testbed integrity driver and [paired performance gates](https://github.com/ruitest2/action-gh-release-test/blob/main/TESTS.md#performance-gate) on the exact merge. Require per-workload parity within measured noise, including sidecars, constrained runners and ordered uploads. Retain raw rounds, throughput, peak resource use, live provider timings and cleanup receipts. A faster large upload cannot offset a slower sidecar workload. The policy suite requires explicit permission to create temporary, run-scoped rulesets.
-   - For replacement changes, compare changed and identical bytes, mixed batches and a full inventory. Require the [creation and replacement gates](https://github.com/ruitest2/action-gh-release-test/blob/main/TESTS.md#performance-gate) separately. Check receipt IDs and downloaded bytes, including a previously used public URL. Record peak originals exposed, canonical names unavailable, and visible leftovers after interruption. A faster result with extra mutations or weaker failure bounds is not a pass.
-   - Require the identity, publication and admission drivers on the exact bundle. Check delayed error headers, an interrupted rerun and immutable no-ops. Count newly admitted deletes separately from drained uploads. Eight unresolved replacements per invocation is not a cumulative loss bound.
-   - Report the original v3.0.6 comparison separately from any proposed replacement-only budget. Record the frozen reference, paired timings, eight-slot service floor and any cold-provider exceptions in the qualification journal. A diagnostic, a partial ledger or an unapproved exception cannot clear the gate.
+   - Confirm that commit contains the expected package version and top changelog entry, and that its CI and contract checks passed. A green PR build does not certify a different merge SHA.
+   - Qualify that commit as described in the testbed's [release levels](https://github.com/ruitest2/action-gh-release-test/blob/main/TESTS.md#qualifying-a-release). Use the committed `dist/index.js` **without** rebuilding it in the harness.
+   - Evidence belongs to the digests of `dist/index.js` and `action.yml`. Results for the same digests, inputs and harness files are reused; the driver decides this, not the maintainer. The smoke test always runs on the final commit:
+     1. `python3 scripts/qualify.py "$SHA" --plan`, then the same command without `--plan`, for the full consumer matrix. Add `--suite policy` if tag, publication or permission handling changed. It needs explicit permission to create temporary, run-scoped rulesets.
+     2. `gh workflow run consumer.yml -R ruitest2/action-gh-release-test --ref main -f action_ref="$SHA"` for renamed assets, file patterns and publication on Linux, Windows and macOS.
+     3. `scripts/contracts.sh "$CHECKOUT" "$SHA"` on a clean checkout.
+   - Show that every fix in the release fails on the previous version and passes on the candidate.
+   - Compare performance only if transfer, scheduling or resource code changed, in one job against the released version. Write the limits and a stop rule before measuring. Report full, mixed and identical replacement separately. The v3.1.0 replacement cost, with at most eight unresolved replacements per invocation, is the accepted baseline. That limit is not a cumulative loss bound. Judge Gitea on its create and overwrite steps.
+   - Record the SHA, digests, reused and new runs, known limits, skips with reasons, and fixture cleanup in a [version journal](https://github.com/ruitest2/action-gh-release-test/tree/main/docs). Hold the tag for any unexplained result, missing required case or leaked fixture.
    - Stop here until maintainers have accepted the qualification record and explicitly authorized publication and tag promotion. Recheck the exact SHA and remote tag objects at promotion time.
 8. Create and push the full annotated version tag on the merged release commit.
    - Example: `git tag -a vX.Y.Z -m "vX.Y.Z" <release-commit>`
@@ -55,6 +55,7 @@ Use this checklist when cutting a new `action-gh-release` release.
    - Prefer the release body from [CHANGELOG.md](CHANGELOG.md), then let GitHub append generated notes only if they add value.
    - Verify the release shows the expected tag, title, notes, draft/prerelease state, and attached artifacts.
 11. Run post-release consumer verification in `ruitest2/action-gh-release-test`.
+   - Update `scripts/released.json` and the known defects in the PR that records the release, so the default contract gate tests the new version.
    - Run the generic smoke against both the full version tag and `v3`.
    - Run regression workflows relevant to the fixes in the release.
    - Confirm that every disposable release, tag, discussion, container, volume, and temporary credential was cleaned up.
