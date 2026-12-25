@@ -268,7 +268,7 @@ export const unmatchedPattern = (pattern: string, directory: boolean): string =>
   const message = `Pattern '${pattern}' does not match any files`;
   if (!directory) return `${message}.`;
   // A pattern that is already recursive found no file at any depth.
-  if (/(^|[\\/])\*\*[\\/]*$/.test(pattern)) return `${message}, only empty directories.`;
+  if (/(^|[\\/])\*\*([\\/]\*)?[\\/]*$/.test(pattern)) return `${message}, only empty directories.`;
   return `${message}, only directories, which cannot be uploaded. Use '${pattern.replace(/[\\/]+$/, '')}/**' to upload the files inside, or archive the directory and upload the archive.`;
 };
 

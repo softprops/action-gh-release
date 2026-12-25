@@ -149,9 +149,12 @@ const repositoryAccessGuidance = (owner: string, repo: string): string =>
 function writeAccessGuidance(owner: string, repo: string): string {
   const target = `${owner}/${repo}`;
   const source = env.GITHUB_REPOSITORY;
-  return source && source.toLowerCase() !== target.toLowerCase()
-    ? `The github.token of ${source} cannot write to ${target}. Pass a PAT with Contents write access to ${target} through the token input.`
-    : 'If you use github.token, set "permissions: contents: write" on the job.';
+  if (!source || source.toLowerCase() === target.toLowerCase())
+    return 'If you use github.token, set "permissions: contents: write" on the job.';
+  const renamed = source.split('/')[0].toLowerCase() === owner.toLowerCase();
+  return `The github.token of ${source} cannot write to ${target}. Pass a PAT with Contents write access to ${target} through the token input.${
+    renamed ? ` If ${target} is a former name of ${source}, remove the repository input.` : ''
+  }`;
 }
 
 const workflowFilesGuidance =

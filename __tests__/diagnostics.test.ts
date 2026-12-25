@@ -349,6 +349,7 @@ describe('diagnostics through run()', () => {
       expect(errors[0]).toMatch(/github\.token of owner\/source cannot write to owner\/new/);
       expect(errors[0]).toMatch(/PAT with Contents write access.*token input/);
       expect(errors[0]).not.toContain('permissions: contents: write');
+      expect(errors[0]).toContain('former name of owner/source, remove the repository input');
     });
 
     it.each<[string, string, Record<string, string>]>([
@@ -408,10 +409,11 @@ describe('diagnostics through run()', () => {
       expect(warnings[0]).toContain("'dist/**'");
     });
 
-    it('does not suggest the same pattern again for an empty tree', async () => {
-      const { warnings } = await act({ INPUT_FILES: 'dist/sub/empty/**' });
+    it.each(['dist/sub/**', 'dist/sub/**/*'])('does not extend the recursive %s', async (files) => {
+      rmSync(join(dir, 'dist/sub/app.txt'));
+      const { warnings } = await act({ INPUT_FILES: files });
       expect(warnings[0]).toContain('only empty directories');
-      expect(warnings[0]).not.toContain('**/**');
+      expect(warnings[0]).not.toContain('to upload the files inside');
     });
 
     it('does not mention directories when nothing matches', async () => {
