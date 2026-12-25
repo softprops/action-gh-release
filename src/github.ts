@@ -246,19 +246,20 @@ export class GitHubReleaser implements Releaser {
     repo: string;
     tag: string;
   }): Promise<{ data: Release }> {
-    // GitHub identifies every response. Compatible servers such as Gitea do not.
-    const observe = (headers: unknown) => {
-      const seen = asRecord(headers);
-      if (seen) this.renamesAssets = seen['x-github-request-id'] !== undefined;
-    };
     try {
       const response = await readWithBackoff(() => this.github.rest.repos.getReleaseByTag(params));
-      observe(response.headers);
+      this.observeServer(response.headers);
       return response;
     } catch (error) {
-      observe(asRecord(asRecord(error)?.response)?.headers);
+      this.observeServer(asRecord(asRecord(error)?.response)?.headers);
       throw error;
     }
+  }
+
+  // GitHub identifies every response. Compatible servers such as Gitea do not.
+  private observeServer(headers: unknown) {
+    const seen = asRecord(headers);
+    if (seen) this.renamesAssets = seen['x-github-request-id'] !== undefined;
   }
 
   async getReleaseNotes(params: ReleaseNotesParams): Promise<{
@@ -369,9 +370,13 @@ export class GitHubReleaser implements Releaser {
         if (cursor !== null || ![404, 405, 501].includes(getErrorStatus(error) ?? 0)) {
           throw error;
         }
-        yield* this.github.paginate.iterator(
+        for await (const listed of this.github.paginate.iterator<Release>(
           this.github.rest.repos.listReleases.endpoint.merge({ owner, repo, per_page: 100 }),
-        );
+        )) {
+          // Without a tag there is no direct lookup to identify the server.
+          if (this.renamesAssets === undefined) this.observeServer(listed.headers);
+          yield listed;
+        }
         return;
       }
 
@@ -530,7 +535,7 @@ const releaseAttempt = async (
   }
   let _release: Release | undefined;
   try {
-    _release = await findTagFromReleases(releaser, owner, repo, tag, maxRetries);
+    _release = await findTagFromReleases(releaser, owner, repo, tag, maxRetries, config.input_name);
   } catch (error) {
     const notFound =
       getErrorStatus(error) === 404 ? '404' : isRepositoryNotFound(error) && 'NOT_FOUND';
@@ -553,12 +558,6 @@ const releaseAttempt = async (
   try {
     const existingRelease = _release;
     console.log(`Found release ${existingRelease.name} (with id=${existingRelease.id})`);
-    // Without a tag nothing identifies the draft, so this may be unrelated work.
-    if (!tag && (existingRelease.name || '') !== (config.input_name || '')) {
-      console.warn(
-        `⚠️ This run has no tag, so it updates the existing draft "${existingRelease.name || 'without a name'}" (${existingRelease.id}). Set tag_name to use a separate draft. v3.2.0 will reuse a draft without a tag only if its name matches.`,
-      );
-    }
 
     const update = planUpdate(config, tag, releaseBody(config), existingRelease);
     if (!update) {
@@ -614,7 +613,7 @@ const releaseAttempt = async (
       if (getErrorStatus(lookupError) !== 404) throw lookupError;
     }
     if (original || (await findTagFromReleases(releaser, owner, repo, tag, 0))) throw error;
-    const matches = await recentReleasesByTag(releaser, owner, repo, tag, {
+    const matches = await recentReleasesByTag(releaser, owner, repo, tag, config.input_name, {
       requireReadableMatches: true,
     });
     if (matches.length) throw error;
@@ -781,11 +780,15 @@ async function rejectBlockedTag(
  * scan of recent releases and briefly retries in case the listing is not yet
  * consistent.
  *
+ * Without a tag only the name identifies a draft, so there is no direct lookup
+ * and more than one draft with that name is an error.
+ *
  * @param releaser - The GitHub API wrapper for release operations
  * @param owner - The owner of the repository
  * @param repo - The name of the repository
  * @param tag - The tag name to search for
  * @param listingAttempts - The maximum number of listing attempts after a direct 404
+ * @param name - The release name, which identifies a draft only when the tag is empty
  * @returns The release with the given tag name, or undefined if no release with that tag name is found
  */
 export async function findTagFromReleases(
@@ -794,13 +797,16 @@ export async function findTagFromReleases(
   repo: string,
   tag: string,
   listingAttempts: number = 1,
+  name?: string | null,
 ): Promise<Release | undefined> {
-  try {
-    const { data: release } = await releaser.getReleaseByTag({ owner, repo, tag });
-    return release;
-  } catch (error) {
-    if (getErrorStatus(error) !== 404) {
-      throw error;
+  if (tag) {
+    try {
+      const { data: release } = await releaser.getReleaseByTag({ owner, repo, tag });
+      return release;
+    } catch (error) {
+      if (getErrorStatus(error) !== 404) {
+        throw error;
+      }
     }
   }
 
@@ -810,7 +816,8 @@ export async function findTagFromReleases(
 
   const attempts = Math.max(1, listingAttempts);
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const recentReleases = await recentReleasesByTag(releaser, owner, repo, tag);
+    const recentReleases = await recentReleasesByTag(releaser, owner, repo, tag, name);
+    if (!tag && recentReleases.length > 1) throw ambiguousDrafts(recentReleases);
     const canonicalRelease = pickCanonicalRelease(recentReleases, undefined);
     if (canonicalRelease) {
       return canonicalRelease;
@@ -827,18 +834,32 @@ export async function findTagFromReleases(
 const CREATED_RELEASE_DISCOVERY_RETRY_DELAY_MS = 1000;
 const RECENT_RELEASE_SCAN_PAGES = 2;
 
+function ambiguousDrafts(drafts: Release[]): Error {
+  const kind = drafts[0].name ? `named "${drafts[0].name}" without a tag` : 'without a tag or name';
+  const ids = drafts.map(({ id }) => id).join(', ');
+  return new Error(
+    `Found ${drafts.length} drafts ${kind} (IDs ${ids}), so the one to update is unclear. Set tag_name, or delete or rename the extra drafts.`,
+  );
+}
+
+// Without a tag, only drafts with the same name match. A missing name can be null or empty.
 async function recentReleasesByTag(
   releaser: Releaser,
   owner: string,
   repo: string,
   tag: string,
+  name: string | null | undefined,
   options?: { requireReadableMatches: boolean },
 ): Promise<Release[]> {
   const matches: Release[] = [];
   let pages = 0;
 
   for await (const page of releaser.releaseCandidatePages({ owner, repo, tag, ...options })) {
-    matches.push(...page.data.filter((release) => release.tag_name === tag));
+    matches.push(
+      ...page.data.filter(
+        (release) => release.tag_name === tag && (tag || (release.name || '') === (name || '')),
+      ),
+    );
     pages += 1;
 
     if (pages >= RECENT_RELEASE_SCAN_PAGES) {
@@ -912,7 +933,15 @@ async function canonicalizeCreatedRelease(
     // Poll only a successful but still-empty discovery. The adapter already
     // exhausted its read budget or rejected a non-retryable error.
     const releaseByTag = await findTagFromReleases(releaser, owner, repo, tag, 0);
-    const recentReleases = await recentReleasesByTag(releaser, owner, repo, tag);
+    // Compare names as stored, in case the provider changed the requested one.
+    let recentReleases = await recentReleasesByTag(releaser, owner, repo, tag, createdRelease.name);
+    if (!tag) {
+      // A newer draft belongs to a concurrent run that will adopt ours. Adopting
+      // it as well would let both runs delete the draft the other one uses.
+      recentReleases = recentReleases.filter(({ id }) => id <= createdRelease.id);
+      const older = recentReleases.filter(({ id }) => id !== createdRelease.id);
+      if (older.length > 1) throw ambiguousDrafts([...older, createdRelease]);
+    }
 
     const canonicalRelease = pickCanonicalRelease(recentReleases, releaseByTag);
     if (canonicalRelease) {
@@ -994,11 +1023,11 @@ async function createRelease(
       // A lost response does not authorize a second POST. Only accept a visible
       // matching result; ownership is uncertain, so never clean it up as ours.
       if (errorStatus !== undefined && errorStatus >= 500 && errorStatus < 600) {
-        const found = await findTagFromReleases(releaser, owner, repo, tag, maxRetries);
+        const found = await findTagFromReleases(releaser, owner, repo, tag, maxRetries, name);
         if (
           found &&
           found.tag_name === tag &&
-          found.name === name &&
+          (found.name || '') === name &&
           found.draft === draft &&
           found.prerelease === Boolean(prerelease) &&
           !generate_release_notes &&
