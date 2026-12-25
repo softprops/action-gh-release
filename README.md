@@ -279,12 +279,17 @@ files. Set `overwrite_files: false` only when you intend to keep **all**
 existing matches, even if their contents differ.
 
 Give each file a distinct release name, even with `preserve_order: true`.
-Overlapping patterns selecting the same path are fine. Different paths with
-the same basename or a known normalized name (for example `my file.zip`
-and `my.file.zip`) fail before release creation. An exact asset filename
-takes precedence over unrelated display labels. A label alone is not
-permission to delete. Resolve ambiguous names manually; an upload conflict
-never authorizes deleting another asset.
+Overlapping patterns selecting the same path are fine. GitHub renames uploads:
+accents are dropped, every other run of characters outside `A-Z a-z 0-9 - _ + @`
+becomes one dot, and names are compared without regard to case. Different paths
+that would share a stored name, such as `app~1.zip` and `app.1.zip`, or two names
+written entirely in Chinese with the same extension, fail before the release is
+created or edited. Servers that keep filenames, such as Gitea, compare exact names.
+
+A rerun finds the renamed asset by its stored name and replaces it, unless its
+label names a different file. An exact asset filename takes precedence over
+unrelated display labels. A label alone is not permission to delete. Resolve
+ambiguous names manually; an upload conflict never authorizes deleting another asset.
 
 The action opens a replacement file before deleting the original. At most
 eight replacements can be unresolved in one invocation. On a terminal upload

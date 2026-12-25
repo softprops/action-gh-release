@@ -1,7 +1,7 @@
 import { basename } from 'path';
 import type { Snapshot } from './upload-queue';
 import type { Release, Releaser, RemoteAsset, AssetMatcher } from './github';
-import { alignAssetName, type Config } from './util';
+import { storedAssetName, type Config } from './util';
 import { getErrorStatus, getErrorMessage, getResponseData } from './api-errors';
 import { readWithBackoff, sleep } from './retry';
 import {
@@ -11,28 +11,40 @@ import {
   checkDigest,
   type UploadedFile,
 } from './upload-transport';
-export function validateAssetPaths(files: readonly string[]) {
-  const names = new Set<string>();
+// GitHub renames uploads and compares names without regard to case. Servers such
+// as Gitea keep them, so distinct files must not collide there.
+export function validateAssetPaths(files: readonly string[], renames: boolean) {
+  const names = new Map<string, string>();
   for (const file of files) {
-    const name = alignAssetName(basename(file));
-    if (names.has(name)) throw new Error(`Asset name collision: multiple paths target ${name}`);
-    names.add(name);
+    const name = basename(file);
+    const stored = renames ? storedAssetName(name) : name;
+    const key = renames ? stored.toLowerCase() : stored;
+    const other = names.get(key);
+    if (other !== undefined) {
+      throw new Error(
+        `Asset name collision: multiple paths target ${stored} (${other} and ${file}). Rename one of the files.`,
+      );
+    }
+    names.set(key, file);
   }
 }
 
-// The release snapshot is the authorization boundary. A display label can
-// signal an uncertain match but cannot authorize deleting its owner.
+// The release snapshot is the authorization boundary. The stored name identifies
+// an original; a label can contradict that match but never replaces it.
 export function planAssets(
   files: readonly string[],
   assets: readonly RemoteAsset[],
   overwrite: boolean,
+  renames = true,
 ) {
+  const key = (name: string) => (renames ? name.toLowerCase() : name);
   const byName = new Map<string, RemoteAsset | null>();
   const labels = new Map<string, RemoteAsset>();
   const ids = new Set<number>();
   const duplicates = new Set<number>();
   for (const asset of assets) {
-    byName.set(asset.name, byName.has(asset.name) ? null : asset);
+    const name = key(asset.name);
+    byName.set(name, byName.has(name) ? null : asset);
     if (asset.label) labels.set(asset.label, asset);
     if (ids.has(asset.id)) duplicates.add(asset.id);
     ids.add(asset.id);
@@ -40,9 +52,11 @@ export function planAssets(
   const targets = new Map<string, RemoteAsset>();
   for (const file of files) {
     const name = basename(file);
-    const canonical = alignAssetName(name);
-    const exact = byName.get(name);
-    const normalized = byName.get(canonical);
+    const stored = storedAssetName(name);
+    const exact = byName.get(key(name));
+    const candidate = byName.get(key(stored));
+    // Without evidence of renaming, only a matching label ties the stored name to this file.
+    const normalized = renames || candidate?.label === name ? candidate : undefined;
     const match = exact ?? normalized;
     if (!overwrite) {
       const skip = match ?? labels.get(name);
@@ -55,10 +69,15 @@ export function planAssets(
       (exact && normalized && exact !== normalized) ||
       (!match && labels.has(name)) ||
       (match && duplicates.has(match.id)) ||
+      (match && match.name !== name && match.name !== stored) ||
       (!exact && normalized?.label && normalized.label !== name)
     ) {
+      const found = match ?? labels.get(name);
+      const detail = found
+        ? ` Found asset ${found.id} named ${found.name}${found.label ? ` with label ${found.label}` : ''}.`
+        : '';
       throw new Error(
-        `Ambiguous release asset ${name}; refusing to delete. Check asset names and labels.`,
+        `Ambiguous release asset ${name}; refusing to delete.${detail} Check asset names and labels.`,
       );
     }
     if (match) {
@@ -70,8 +89,13 @@ export function planAssets(
   return targets;
 }
 
-export function planReleaseAssets(files: readonly string[], release: Release, overwrite: boolean) {
-  const targets = planAssets(files, release.assets, overwrite);
+export function planReleaseAssets(
+  files: readonly string[],
+  release: Release,
+  overwrite: boolean,
+  renames?: boolean,
+) {
+  const targets = planAssets(files, release.assets, overwrite, renames);
   if (release.immutable === true && (overwrite || targets.size !== files.length)) {
     throw new Error(
       `Cannot change assets of immutable release ${release.id}. Use a new draft or skip existing files with overwrite_files: false.`,
