@@ -73,6 +73,62 @@ describe('replacement authorization', () => {
       server.closeAllConnections();
     }
   });
+  it.each([
+    [429, {}],
+    [403, { 'x-ratelimit-remaining': '0' }],
+    [403, { 'retry-after': '60' }],
+  ])(
+    'keeps uploads but refuses deletions after a %i label response with %j',
+    async (status, headers) => {
+      const gate = plan();
+      const calls: string[] = [];
+      const server = createServer((req, res) => {
+        calls.push(req.method!);
+        if (req.method === 'PATCH') res.writeHead(status, headers).end();
+        else res.writeHead(201).end();
+      });
+      server.listen(0, '127.0.0.1');
+      await once(server, 'listening');
+      try {
+        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+        await gate.request('label').fetch(url, { method: 'PATCH' });
+        expect(gate.closed).toBe(false);
+        await gate.request('upload').fetch(url, { method: 'POST' });
+        // Further optional requests would only spend an exhausted quota.
+        await expect(gate.request('label').fetch(url, { method: 'PATCH' })).rejects.toThrow(
+          /Skipped/,
+        );
+        expect(() => gate.ensureOpen()).not.toThrow();
+
+        const send = vi.fn();
+        await expect(gate.remove(target(1), send)).rejects.toThrow(
+          /rate limited.*original assets are unchanged/i,
+        );
+        expect(send).not.toHaveBeenCalled();
+        expect(() => gate.ensureOpen()).toThrow(/rate limited/i);
+        expect(calls).toEqual(['PATCH', 'POST']);
+      } finally {
+        server.close();
+        server.closeAllConnections();
+      }
+    },
+  );
+
+  it('does not treat an ordinary label failure as quota evidence', async () => {
+    const gate = plan();
+    const server = createServer((_, res) => res.writeHead(422).end());
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      await gate.request('label').fetch(url, { method: 'PATCH' });
+      await expect(gate.remove(target(1), async () => {})).resolves.toBeUndefined();
+    } finally {
+      server.close();
+      server.closeAllConnections();
+    }
+  });
+
   it('drains a late 404 without sending a fallback or masking the throttled DELETE body', async () => {
     const gate = plan();
     const probe = Promise.withResolvers<void>();

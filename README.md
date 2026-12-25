@@ -304,7 +304,9 @@ accepted a write without returning a response. Rerunning with the intended files
 can restore missing names, not previous versions or IDs.
 A failed upload is not treated as successful just because an asset with the
 same name is visible. Label restoration is best effort and only updates the
-asset ID returned by the upload.
+asset ID returned by the upload. A failed label update does not fail the step.
+If GitHub rate limits it, the action starts no further replacements, and fails
+only if some were still waiting.
 When the provider supplies a SHA-256 digest, the action compares it with the
 bytes streamed to that upload. A mismatch fails the step without another write.
 Before publishing a draft the action checks upload receipts against the release

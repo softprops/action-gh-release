@@ -18,6 +18,7 @@ export class ReplacementGate {
   private releaseId?: number;
   private repository?: string;
   private stopped = false;
+  private throttled = false;
 
   get closed() {
     return this.stopped;
@@ -27,6 +28,16 @@ export class ReplacementGate {
   }
   ensureOpen() {
     if (this.closed) throw this.suspended;
+  }
+  // Labels are optional: a throttled one must not discard verified uploads. It is
+  // still quota evidence, so refuse later deletions, and only then fail the run.
+  private admitDeletion() {
+    if (this.throttled && !this.stopped) {
+      this.suspended.message =
+        'GitHub rate limited an asset label update, so the remaining replacements were not started. Their original assets are unchanged. Rerun after the limit resets.';
+      this.stop();
+    }
+    this.ensureOpen();
   }
 
   authorize(repository: string, releaseId: number, ids: Iterable<number>) {
@@ -42,7 +53,8 @@ export class ReplacementGate {
     const destructive = kind === 'delete' || kind === 'fallback';
     return {
       fetch: async (url: string, options: RequestInit) => {
-        if (destructive && this.closed) throw this.suspended;
+        if (destructive) this.admitDeletion();
+        if (kind === 'label' && this.throttled) throw new Error('Skipped after a rate limit');
         try {
           const response = await transport(url, options);
           const probing = kind === 'delete' && response.status === 404;
@@ -51,11 +63,10 @@ export class ReplacementGate {
             (response.status === 403 &&
               (response.headers.has('retry-after') ||
                 response.headers.get('x-ratelimit-remaining') === '0'));
-          if (
+          if (kind === 'label') this.throttled ||= quota;
+          else if (
             quota ||
-            (kind !== 'label' &&
-              !probing &&
-              (!response.ok || (kind === 'upload' && response.status !== 201)))
+            (!probing && (!response.ok || (kind === 'upload' && response.status !== 201)))
           )
             this.stop();
           return response;
@@ -73,7 +84,7 @@ export class ReplacementGate {
   }
 
   async remove(target: Target, send: () => Promise<void>) {
-    if (this.closed) throw this.suspended;
+    this.admitDeletion();
     const id = target.asset_id;
     if (
       this.pending.size >= replacementLimit ||
