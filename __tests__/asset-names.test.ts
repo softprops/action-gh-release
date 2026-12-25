@@ -27,8 +27,28 @@ describe('planAssets with provider filename normalization', () => {
     ['a repeated ID', [asset(5, 'a.b.txt', 'a~b.txt'), asset(5, 'z.txt')]],
     ['a name that differs in case', [asset(5, 'A.b.txt')]],
   ])('refuses %s', (_, assets) => {
-    expect(() => planAssets(['a~b.txt'], assets, true)).toThrow(/Ambiguous release asset a~b\.txt/);
+    expect(() => planAssets(['a~b.txt'], assets, true)).toThrow(
+      /Ambiguous release asset a~b\.txt|GitHub would store a~b\.txt as a\.b\.txt/,
+    );
   });
+
+  it.each([
+    ['another script', '中文.txt', asset(5, 'default.txt', '한국어.txt')],
+    ['other punctuation', 'app (1).zip', asset(5, 'app.1.zip', 'app~1.zip')],
+    ['another case', 'app.zip', asset(5, 'App.zip')],
+  ])('does not skip or replace a different file from %s', (_, file, existing) => {
+    for (const overwrite of [true, false]) {
+      expect(() => planAssets([file], [existing], overwrite)).toThrow(/collision|Ambiguous/);
+    }
+  });
+
+  it.each([null, 'app (1).zip', 'Windows installer'])(
+    'skips an existing renamed asset with label %j',
+    (label) => {
+      const targets = planAssets(['app (1).zip'], [asset(5, 'app.1.zip', label)], false);
+      expect(targets.get('app (1).zip')?.id).toBe(5);
+    },
+  );
 
   it('uses exact names for servers that keep them', () => {
     const assets = [asset(5, 'a~b.txt'), asset(6, 'a.b.txt'), asset(7, 'A.b.txt')];

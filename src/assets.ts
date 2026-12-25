@@ -58,6 +58,23 @@ export function planAssets(
     // Without evidence of renaming, only a matching label ties the stored name to this file.
     const normalized = renames || candidate?.label === name ? candidate : undefined;
     const match = exact ?? normalized;
+    // Skipping means "this file is already there". Another file can hold the stored
+    // name: its label then normalizes to it, or the name differs in case. A label
+    // edited by hand does neither.
+    if (match && match.name !== name) {
+      const label = match.label || name;
+      const other =
+        match.name !== stored
+          ? match.name
+          : label !== name && storedAssetName(label) === match.name
+            ? label
+            : undefined;
+      if (other !== undefined) {
+        throw new Error(
+          `Asset name collision: GitHub would store ${name} as ${stored}, but the release already has ${other} under that name (asset ${match.id}). Rename the file or remove that asset.`,
+        );
+      }
+    }
     if (!overwrite) {
       const skip = match ?? labels.get(name);
       if (skip) targets.set(file, skip);
