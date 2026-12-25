@@ -10,7 +10,7 @@ import {
   validateAssetPaths,
   verifyReleaseAsset,
 } from './assets';
-import { errorMessage, isTag, parseConfig, paths, uploadUrl } from './util';
+import { errorMessage, isTag, parseConfig, paths, releaseBody, uploadUrl } from './util';
 import { requestBudget, uploadQueue } from './upload-queue';
 import { ReplacementGate, replacementLimit } from './replacement';
 import { checkDigest } from './upload-transport';
@@ -21,6 +21,12 @@ export async function run(): Promise<void> {
     const config = parseConfig(env);
     if (!config.input_tag_name && !isTag(config.github_ref) && !config.input_draft) {
       throw new Error(`⚠️ GitHub Releases requires a tag`);
+    }
+    // The runner passes the same empty value for an omitted input and an empty expression.
+    if (config.input_fail_on_unmatched_files && !config.input_files?.length) {
+      throw new Error(
+        '⚠️ fail_on_unmatched_files is true, but files has no patterns. If files uses a variable or expression, it may be empty. For a release without files, remove fail_on_unmatched_files.',
+      );
     }
     const sizes = new Map<string, number>();
     const unmatched: string[] = [];
@@ -34,6 +40,7 @@ export async function run(): Promise<void> {
         console.warn(`🤔 Pattern '${pattern}' does not match any files.`);
       }
     });
+    config.input_body = releaseBody(config);
 
     const releaser = new GitHubReleaser(getOctokit(config.github_token), admission);
     const budget =

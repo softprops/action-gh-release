@@ -2,7 +2,6 @@ import * as glob from 'glob';
 import { statSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import * as pathLib from 'path';
-import { warning } from '@actions/core';
 
 export interface Config {
   github_token: string;
@@ -54,18 +53,23 @@ export const uploadUrl = (url: string): string => {
   return url;
 };
 
+// Read once, before the first request, so an unreadable file cannot publish empty notes.
 export const releaseBody = (config: Config): string | undefined => {
-  if (config.input_body_path) {
-    try {
-      const contents = readFileSync(config.input_body_path, 'utf8');
-      return contents;
-    } catch (err: any) {
-      console.warn(
-        `⚠️ Failed to read body_path "${config.input_body_path}" (${err?.code ?? 'ERR'}). Falling back to 'body' input.`,
+  const path = config.input_body_path;
+  if (!path) return config.input_body;
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (err: any) {
+    const failure = `Failed to read body_path "${path}" (${err?.code ?? 'ERR'}).`;
+    if (!config.input_body?.trim()) {
+      throw new Error(
+        `⚠️ ${failure} body_path is resolved from the workspace, not from working_directory. Fix the path, or set body as a fallback.`,
+        { cause: err },
       );
     }
+    console.warn(`⚠️ ${failure} Falling back to 'body' input.`);
+    return config.input_body;
   }
-  return config.input_body;
 };
 
 type Env = { [key: string]: string | undefined };
@@ -112,73 +116,76 @@ const parseToken = (env: Env): string => {
   return env.GITHUB_TOKEN?.trim() || '';
 };
 
-// What an unrecognized value currently does. It has always meant false.
-const falseEffects = {
-  draft: 'The release will be published, not kept as a draft.',
-  prerelease: 'The release will be a regular release, even if it is a prerelease now.',
-  preserve_order: 'Files may be uploaded in parallel.',
-  overwrite_files: 'Existing assets will be kept and matching files skipped.',
-  fail_on_unmatched_files: 'Patterns that match nothing will only log a message.',
-  generate_release_notes: 'Release notes will not be generated.',
-  append_body: 'Supplied notes will replace the existing body.',
-};
+// Names one rejected value. All of them are reported together by parseConfig.
+const invalidInput = (name: string, raw: string, accepted: string, example: string): string =>
+  // Never print part of a long value: the runner masks only complete secrets.
+  `${name} is ${raw.length > 100 ? `${raw.length} characters long` : JSON.stringify(raw)}. Accepted: ${accepted}. Example: ${example}`;
 
-const parseBoolean = (env: Env, name: keyof typeof falseEffects): boolean | undefined => {
+const parseChoice = <T extends string>(
+  env: Env,
+  name: string,
+  choices: readonly T[],
+  problems: string[],
+): T | undefined => {
   const raw = env[`INPUT_${name.toUpperCase()}`];
   if (!raw) return undefined;
   const value = raw.trim().toLowerCase();
-  if (value !== 'true' && value !== 'false') {
-    warnUnrecognized(name, raw, `"true" or "false"`, `treated as false. ${falseEffects[name]}`);
+  const choice = choices.find((candidate) => candidate === value);
+  if (!choice) {
+    problems.push(invalidInput(name, raw, choices.join(', '), `${name}: 'yes' -> ${name}: true`));
   }
-  return value === 'true';
+  return choice;
 };
 
-const warnUnrecognized = (name: string, raw: string, expected: string, effect: string) => {
-  // Never print part of a long value: the runner masks only complete secrets.
-  const value = raw.length > 100 ? `${raw.length} characters long` : JSON.stringify(raw);
-  warning(
-    `Input ${name} is ${value}, not ${expected}. It is ${effect} v3.2.0 will reject this value.`,
-  );
+const parseRepository = (env: Env, problems: string[]): string => {
+  const raw = env.INPUT_REPOSITORY;
+  if (!raw) return env.GITHUB_REPOSITORY || '';
+  // "." and ".." are path segments, not names. Names such as ".github" are valid.
+  if (!/^[\w-][\w.-]*\/(?!\.\.?$)[\w.-]+$/.test(raw)) {
+    problems.push(
+      invalidInput(
+        'repository',
+        raw,
+        'owner/name',
+        'repository: https://github.com/owner/name -> repository: owner/name',
+      ),
+    );
+  }
+  return raw;
 };
 
 export const parseConfig = (env: Env): Config => {
-  return {
+  const problems: string[] = [];
+  const parseBoolean = (name: string): boolean | undefined => {
+    const choice = parseChoice(env, name, ['true', 'false'], problems);
+    return choice === undefined ? undefined : choice === 'true';
+  };
+  const config: Config = {
     github_token: parseToken(env),
     github_ref: env.GITHUB_REF || '',
-    github_repository: env.INPUT_REPOSITORY || env.GITHUB_REPOSITORY || '',
+    github_repository: parseRepository(env, problems),
     input_name: env.INPUT_NAME,
     input_tag_name: normalizeTagName(env.INPUT_TAG_NAME?.trim()),
     input_body: env.INPUT_BODY,
     input_body_path: env.INPUT_BODY_PATH,
     input_files: parseInputFiles(env.INPUT_FILES || ''),
     input_working_directory: env.INPUT_WORKING_DIRECTORY || undefined,
-    input_overwrite_files: parseBoolean(env, 'overwrite_files'),
-    input_draft: parseBoolean(env, 'draft'),
-    input_preserve_order: parseBoolean(env, 'preserve_order'),
-    input_prerelease: parseBoolean(env, 'prerelease'),
-    input_fail_on_unmatched_files: parseBoolean(env, 'fail_on_unmatched_files') ?? false,
+    input_overwrite_files: parseBoolean('overwrite_files'),
+    input_draft: parseBoolean('draft'),
+    input_preserve_order: parseBoolean('preserve_order'),
+    input_prerelease: parseBoolean('prerelease'),
+    input_fail_on_unmatched_files: parseBoolean('fail_on_unmatched_files') ?? false,
     input_target_commitish: env.INPUT_TARGET_COMMITISH || undefined,
     input_discussion_category_name: env.INPUT_DISCUSSION_CATEGORY_NAME || undefined,
-    input_generate_release_notes: parseBoolean(env, 'generate_release_notes') ?? false,
+    input_generate_release_notes: parseBoolean('generate_release_notes') ?? false,
     input_previous_tag: env.INPUT_PREVIOUS_TAG?.trim() || undefined,
-    input_append_body: parseBoolean(env, 'append_body') ?? false,
-    input_make_latest: parseMakeLatest(env.INPUT_MAKE_LATEST),
+    input_append_body: parseBoolean('append_body') ?? false,
+    input_make_latest: parseChoice(env, 'make_latest', ['true', 'false', 'legacy'], problems),
   };
-};
-
-const parseMakeLatest = (value: string | undefined): 'true' | 'false' | 'legacy' | undefined => {
-  if (value === 'true' || value === 'false' || value === 'legacy') {
-    return value;
+  if (problems.length) {
+    throw new Error(`⚠️ Unsupported input values:\n${problems.join('\n')}`);
   }
-  if (value) {
-    warnUnrecognized(
-      'make_latest',
-      value,
-      '"true", "false" or "legacy"',
-      "ignored. GitHub's default applies, which can mark this release as latest.",
-    );
-  }
-  return undefined;
+  return config;
 };
 
 export const normalizeGlobPattern = (

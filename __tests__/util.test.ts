@@ -14,7 +14,7 @@ import {
   type Config,
 } from '../src/util';
 
-import { assert, describe, expect, it, vi } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 
 describe('util', () => {
   describe('uploadUrl', () => {
@@ -170,88 +170,130 @@ describe('util', () => {
         'fallback-body',
       );
     });
-    it('returns undefined when body_path is missing and body is not provided', () => {
-      assert.equal(
+    it.each([undefined, '', ' \n'])('throws when body_path is missing and body is %j', (body) => {
+      expect(() =>
         releaseBody({
-          github_ref: '',
-          github_repository: '',
-          github_token: '',
-          input_body: undefined,
-          input_body_path: '__tests__/does-not-exist.txt',
-          input_draft: false,
-          input_prerelease: false,
-          input_files: [],
-          input_overwrite_files: undefined,
-          input_preserve_order: undefined,
-          input_name: undefined,
-          input_tag_name: undefined,
-          input_target_commitish: undefined,
-          input_discussion_category_name: undefined,
-          input_generate_release_notes: false,
-          input_make_latest: undefined,
+          ...parseConfig({ INPUT_BODY_PATH: '__tests__/does-not-exist.txt' }),
+          input_body: body,
         }),
-        undefined,
+      ).toThrow(
+        '⚠️ Failed to read body_path "__tests__/does-not-exist.txt" (ENOENT). body_path is resolved from the workspace, not from working_directory.',
       );
     });
   });
-  describe('boolean inputs', () => {
-    const inputs = [
-      ['draft', undefined, 'published'],
-      ['prerelease', undefined, 'regular release'],
-      ['preserve_order', undefined, 'parallel'],
-      ['overwrite_files', undefined, 'kept'],
-      ['fail_on_unmatched_files', false, 'log a message'],
-      ['generate_release_notes', false, 'not be generated'],
-      ['append_body', false, 'replace'],
+  describe('strict inputs', () => {
+    const booleans = [
+      ['draft', undefined],
+      ['prerelease', undefined],
+      ['preserve_order', undefined],
+      ['overwrite_files', undefined],
+      ['fail_on_unmatched_files', false],
+      ['generate_release_notes', false],
+      ['append_body', false],
     ] as const;
-    const parse = (name: string, value?: string) => {
-      const write = vi.spyOn(process.stdout, 'write').mockReset().mockReturnValue(true);
-      const env = value === undefined ? {} : { [`INPUT_${name.toUpperCase()}`]: value };
-      const parsed = parseConfig(env)[`input_${name}` as keyof Config];
-      const warnings = write.mock.calls.map(([text]) => String(text));
-      write.mockRestore();
-      return { parsed, warnings };
+    const parse = (name: string, value?: string) =>
+      parseConfig(value === undefined ? {} : { [`INPUT_${name.toUpperCase()}`]: value })[
+        `input_${name}` as keyof Config
+      ];
+    const rejection = (env: Record<string, string>): string => {
+      try {
+        parseConfig(env);
+      } catch (error) {
+        return errorMessage(error);
+      }
+      throw new Error('parseConfig accepted the inputs');
     };
 
-    describe.each(inputs)('%s', (name, omitted, effect) => {
+    describe.each(booleans)('%s', (name, omitted) => {
       it.each([undefined, ''])('keeps its default for %j', (value) => {
-        expect(parse(name, value)).toEqual({ parsed: omitted, warnings: [] });
+        expect(parse(name, value)).toBe(omitted);
       });
       it.each(['true', 'True', 'TRUE', ' true ', '\ttRuE\r\n'])('accepts %j', (value) => {
-        expect(parse(name, value)).toEqual({ parsed: true, warnings: [] });
+        expect(parse(name, value)).toBe(true);
       });
       it.each(['false', 'False', 'FALSE', ' false\n'])('accepts %j', (value) => {
-        expect(parse(name, value)).toEqual({ parsed: false, warnings: [] });
+        expect(parse(name, value)).toBe(false);
       });
-      it.each(['yes', 'no', 'on', '1', '0', 'truee', 'null', ' '])(
-        'treats %j as false with a warning',
+      it.each(['yes', 'no', 'on', '1', '0', 'truee', 'null', 'legacy', ' ', '\n'])(
+        'rejects %j',
         (value) => {
-          const { parsed, warnings } = parse(name, value);
-          expect(parsed).toBe(false);
-          expect(warnings).toHaveLength(1);
-          expect(warnings[0]).toMatch(/^::warning::/);
-          expect(warnings[0]).toContain(`Input ${name} is ${JSON.stringify(value)}`);
-          expect(warnings[0]).toContain(effect);
-          expect(warnings[0]).toContain('v3.2.0');
+          expect(rejection({ [`INPUT_${name.toUpperCase()}`]: value })).toBe(
+            `⚠️ Unsupported input values:\n${name} is ${JSON.stringify(value)}. Accepted: true, false. Example: ${name}: 'yes' -> ${name}: true`,
+          );
         },
       );
     });
 
-    it('bounds and escapes an unrecognized value', () => {
-      const { warnings } = parse('draft', `x\n::error::y`);
-      expect(warnings).toHaveLength(1);
-      expect(warnings[0].trimEnd()).not.toContain('\n');
-      const long = parse('draft', 'secret'.repeat(50)).warnings;
-      expect(long).toHaveLength(1);
-      expect(long[0]).toContain('Input draft is 300 characters long');
-      expect(long[0]).not.toContain('secret');
+    it.each([
+      [undefined, undefined],
+      ['', undefined],
+      ['true', 'true'],
+      ['True', 'true'],
+      [' FALSE ', 'false'],
+      ['Legacy\n', 'legacy'],
+    ])('reads make_latest %j as %j', (value, expected) => {
+      expect(parse('make_latest', value)).toBe(expected);
+    });
+    it.each(['yes', 'semver', '1', ' '])('rejects make_latest %j', (value) => {
+      expect(rejection({ INPUT_MAKE_LATEST: value })).toContain(
+        `make_latest is ${JSON.stringify(value)}. Accepted: true, false, legacy. Example: `,
+      );
     });
 
-    it('warns about an unsupported make_latest value but still ignores it', () => {
-      expect(parse('make_latest', 'legacy')).toEqual({ parsed: 'legacy', warnings: [] });
-      const { parsed, warnings } = parse('make_latest', 'semver');
-      expect(parsed).toBeUndefined();
-      expect(warnings[0]).toContain('"true", "false" or "legacy"');
+    it.each(['owner/name', 'my-org/.github', 'user_company/a.b-c_d', '-old-/1'])(
+      'accepts repository %j',
+      (value) => {
+        const env = { INPUT_REPOSITORY: value, GITHUB_REPOSITORY: 'current/repo' };
+        expect(parseConfig(env).github_repository).toBe(value);
+      },
+    );
+    it.each([undefined, ''])('uses the current repository for %j', (value) => {
+      const env = { INPUT_REPOSITORY: value, GITHUB_REPOSITORY: 'current/repo' };
+      expect(parseConfig(env).github_repository).toBe('current/repo');
+    });
+    it.each([
+      'name',
+      'https://github.com/owner/name',
+      'github.com/owner/name',
+      'git@github.com:owner/name',
+      'owner/name/',
+      '/owner/name',
+      'owner/',
+      'owner/name/releases',
+      'owner/name#readme',
+      'owner/..',
+      '../name',
+      'owner name/repo',
+      ' owner/name',
+      'owner/name\n',
+      ' ',
+    ])('rejects repository %j', (value) => {
+      expect(rejection({ INPUT_REPOSITORY: value, GITHUB_REPOSITORY: 'current/repo' })).toContain(
+        `repository is ${JSON.stringify(value)}. Accepted: owner/name. Example: `,
+      );
+    });
+
+    it('reports every unsupported value in one error', () => {
+      const lines = rejection({
+        INPUT_REPOSITORY: 'name',
+        INPUT_DRAFT: 'yes',
+        INPUT_PRERELEASE: 'true',
+        INPUT_APPEND_BODY: '1',
+        INPUT_MAKE_LATEST: 'newest',
+      }).split('\n');
+      expect(
+        lines
+          .slice(1)
+          .map((line) => line.split(' ')[0])
+          .sort(),
+      ).toEqual(['append_body', 'draft', 'make_latest', 'repository']);
+    });
+
+    it('bounds and escapes an unsupported value', () => {
+      expect(rejection({ INPUT_DRAFT: `x\n::error::y` }).split('\n')).toHaveLength(2);
+      const long = rejection({ INPUT_DRAFT: 'secret'.repeat(50) });
+      expect(long).toContain('draft is 300 characters long');
+      expect(long).not.toContain('secret');
     });
   });
 
