@@ -15,7 +15,7 @@ const mocks = vi.hoisted(() => ({
   GitHubReleaser: vi.fn(function () {
     return mocks.releaser;
   }),
-  releaser: { listReleaseAssets: vi.fn() },
+  releaser: { getReleaseAsset: vi.fn(), listReleaseAssets: vi.fn() },
   release: vi.fn(),
   finalizeRelease: vi.fn(),
   upload: vi.fn(),
@@ -105,6 +105,7 @@ describe('run', () => {
     mocks.release.mockResolvedValue({ release: initialRelease, created: true });
     mocks.finalizeRelease.mockResolvedValue(finalizedRelease);
     mocks.upload.mockResolvedValue(null);
+    mocks.releaser.getReleaseAsset.mockResolvedValue(undefined);
     mocks.releaser.listReleaseAssets.mockResolvedValue([]);
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
@@ -767,6 +768,7 @@ describe('run', () => {
       response: { data: { errors: [{ code: 'already_exists' }] } },
     });
     const releaser = {
+      getReleaseAsset: vi.fn(),
       listReleaseAssets: vi.fn().mockResolvedValue([{ id: 9, name: 'release.txt' }]),
       deleteReleaseAsset: vi.fn().mockResolvedValue(undefined),
       uploadReleaseAsset: vi.fn().mockRejectedValue(conflict),

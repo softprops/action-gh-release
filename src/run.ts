@@ -8,6 +8,7 @@ import {
   missingReceipts,
   planReleaseAssets,
   validateAssetPaths,
+  verifyReleaseAsset,
 } from './assets';
 import { errorMessage, isTag, parseConfig, paths, uploadUrl } from './util';
 import { requestBudget, uploadQueue } from './upload-queue';
@@ -83,13 +84,7 @@ export async function run(): Promise<void> {
             // With no receipt digest, verify the new ID against the provider
             // before reusing capacity. A small set can use the final listing.
             if (!verified && targets.size > replacementLimit) {
-              await listReleaseAssets(
-                config,
-                releaser,
-                rel,
-                new Map([[asset.id, receipt]]),
-                digests,
-              );
+              await verifyReleaseAsset(config, releaser, rel, asset.id, receipt, digests);
               verified = true;
             }
             admission.received(target.id, verified);

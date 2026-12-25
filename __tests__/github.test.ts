@@ -36,6 +36,7 @@ const createReleaser = (overrides: Partial<Releaser> = {}): Releaser => ({
   releaseCandidatePages: async function* () {
     throw new Error('Unexpected releaseCandidatePages call');
   },
+  getReleaseAsset: unexpected('getReleaseAsset'),
   listReleaseAssets: unexpected('listReleaseAssets'),
   deleteReleaseAsset: unexpected('deleteReleaseAsset'),
   deleteRelease: unexpected('deleteRelease'),
@@ -1022,6 +1023,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: () => Promise.reject('Not implemented'),
@@ -1064,6 +1066,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: () => Promise.reject('Not implemented'),
@@ -1118,6 +1121,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: deleteReleaseSpy,
@@ -1175,6 +1179,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: deleteReleaseSpy,
@@ -2000,6 +2005,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           yield { data: created ? [createdRelease] : [] };
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: () => Promise.reject('Not implemented'),
@@ -2382,6 +2388,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.resolve([]),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: () => Promise.reject('Not implemented'),
@@ -2599,6 +2606,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           yield { data: lookupCount > 1 ? [duplicateRelease, canonicalRelease] : [] };
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: deleteReleaseSpy,
@@ -2720,6 +2728,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           yield { data: created ? [duplicateRelease, canonicalRelease] : [] };
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: deleteReleaseSpy,
@@ -2836,6 +2845,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           yield { data: lookupCount > 1 ? [canonicalRelease] : [] };
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: deleteReleaseSpy,

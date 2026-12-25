@@ -306,6 +306,28 @@ export function missingReceipts(
   return missing;
 }
 
+// Check one receipt against the provider without reading the whole inventory.
+// An asset that cannot be read by ID gets the listing and its single refresh.
+export const verifyReleaseAsset = async (
+  config: Config,
+  releaser: Releaser,
+  release: Release,
+  asset_id: number,
+  receipt: Pick<RemoteAsset, 'name' | 'size'>,
+  digests: ReadonlyMap<number, string>,
+): Promise<void> => {
+  const [owner, repo] = config.github_repository.split('/');
+  const receipts = new Map([[asset_id, receipt]]);
+  const asset = await releaser.getReleaseAsset({
+    owner,
+    repo,
+    release_id: release.id,
+    asset_id,
+  });
+  if (!asset || missingReceipts([asset], receipts, digests).size)
+    await listReleaseAssets(config, releaser, release, receipts, digests);
+};
+
 // One eventual-consistency refresh for absent IDs only. Never refresh away
 // positive evidence that a receipt contradicts the provider's inventory.
 export const listReleaseAssets = async (

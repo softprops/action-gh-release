@@ -179,6 +179,14 @@ export interface Releaser {
     requireReadableMatches?: boolean;
   }): AsyncIterable<{ data: Release[] }>;
 
+  // Undefined when the asset is not visible yet or the server cannot read one asset.
+  getReleaseAsset(params: {
+    owner: string;
+    repo: string;
+    release_id: number;
+    asset_id: number;
+  }): Promise<RemoteAsset | undefined>;
+
   // Recovery callers need only the first match; implementations may return the full list.
   listReleaseAssets(
     params: { owner: string; repo: string; release_id: number },
@@ -226,6 +234,7 @@ function limitedBody(input: string): string {
 export class GitHubReleaser implements Releaser {
   github: GitHub;
   renamesAssets?: boolean;
+  private releaseScopedAssets?: boolean;
   constructor(
     github: GitHub,
     private readonly admission?: ReplacementGate,
@@ -411,6 +420,34 @@ export class GitHubReleaser implements Releaser {
       if (!pageInfo.endCursor) throw new Error('Missing release pagination cursor');
       cursor = pageInfo.endCursor;
     } while (true);
+  }
+
+  async getReleaseAsset(params: {
+    owner: string;
+    repo: string;
+    release_id: number;
+    asset_id: number;
+  }): Promise<RemoteAsset | undefined> {
+    const { release_id, ...githubParams } = params;
+    // Gitea serves assets only below their release. Remember the path that worked.
+    const first = this.releaseScopedAssets ?? this.renamesAssets === false;
+    for (const scoped of [first, !first]) {
+      try {
+        const { data } = await readWithBackoff(() =>
+          scoped
+            ? this.github.request(
+                'GET /repos/{owner}/{repo}/releases/{release_id}/assets/{asset_id}',
+                params,
+              )
+            : this.github.rest.repos.getReleaseAsset(githubParams),
+        );
+        this.releaseScopedAssets = scoped;
+        return data;
+      } catch (error) {
+        if (![404, 405, 501].includes(getErrorStatus(error) ?? 0)) throw error;
+      }
+    }
+    return undefined;
   }
 
   async listReleaseAssets(
