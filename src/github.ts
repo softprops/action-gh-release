@@ -614,10 +614,10 @@ export const release = async (
 
 // Uses only what the ordinary reads and responses show. This is a check, not a lock.
 function rejectPublished(config: Config, release: Release, note: string = ''): void {
-  if (!config.input_fail_on_existing_release || release.draft) return;
+  if (!config.input_fail_on_published_release || release.draft) return;
   const kind = release.prerelease ? 'prerelease' : 'release';
   throw new Error(
-    `⚠️ fail_on_existing_release is true, but tag ${release.tag_name} already has a published ${kind}: ${release.html_url} (ID ${release.id}).${note} Use a new tag, or remove fail_on_existing_release to update the existing release.`,
+    `⚠️ fail_on_published_release is true, but tag ${release.tag_name} already has a published ${kind}: ${release.html_url} (ID ${release.id}).${note} Use a new tag, or remove fail_on_published_release to update the existing release.`,
   );
 }
 
@@ -1106,7 +1106,7 @@ async function canonicalizeCreatedRelease(
 
     // Either read alone can show a release that someone else published, even our own draft.
     const published =
-      config.input_fail_on_existing_release &&
+      config.input_fail_on_published_release &&
       [releaseByTag, ...recentReleases].find(
         (release) =>
           release && !release.draft && (createdRelease.draft || release.id !== createdRelease.id),

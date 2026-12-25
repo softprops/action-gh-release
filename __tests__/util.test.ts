@@ -188,7 +188,7 @@ describe('util', () => {
       ['preserve_order', undefined],
       ['overwrite_files', undefined],
       ['fail_on_unmatched_files', false],
-      ['fail_on_existing_release', false],
+      ['fail_on_published_release', false],
       ['generate_release_notes', false],
       ['append_body', false],
     ] as const;
@@ -315,7 +315,7 @@ describe('util', () => {
       input_name: undefined,
       input_tag_name: undefined,
       input_fail_on_unmatched_files: false,
-      input_fail_on_existing_release: false,
+      input_fail_on_published_release: false,
       input_target_commitish: undefined,
       input_discussion_category_name: undefined,
       input_generate_release_notes: false,

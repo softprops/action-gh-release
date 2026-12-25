@@ -124,7 +124,7 @@ const route = (method: string, url: URL, body: Buffer): [number, unknown] => {
 };
 
 beforeEach(async () => {
-  dir = await mkdtemp(join(tmpdir(), 'existing-release-'));
+  dir = await mkdtemp(join(tmpdir(), 'published-release-'));
   await writeFile(join(dir, 'app.txt'), 'new bytes');
   [releases, late, unlisted, untagged, trace, nextId] = [[], [], [], [], [], 50];
   respond = () => undefined;
@@ -165,7 +165,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-const strict = { fail_on_existing_release: 'true' };
+const strict = { fail_on_published_release: 'true' };
 
 // Runs the step for tag v1 with one file, and returns its error message, if any.
 const step = async (inputs: Record<string, string> = strict): Promise<string | undefined> => {
@@ -196,7 +196,7 @@ const list = 'POST /graphql';
 const lookup = 'GET /tags/v1';
 const complete = ['POST /', 'POST /50/assets', 'PATCH /50'];
 
-describe('fail_on_existing_release: true', () => {
+describe('fail_on_published_release: true', () => {
   it.each([
     ['release', false, {}],
     ['prerelease', true, {}],
@@ -209,7 +209,7 @@ describe('fail_on_existing_release: true', () => {
     expect(message).toContain(`tag v1 already has a published ${kind}`);
     expect(message).toContain('https://example.test/releases/7 (ID 7)');
     expect(message).toContain(
-      'Use a new tag, or remove fail_on_existing_release to update the existing release.',
+      'Use a new tag, or remove fail_on_published_release to update the existing release.',
     );
     expect(trace).toEqual([lookup]);
     expect(releases[0]).toEqual(existing);
@@ -384,13 +384,13 @@ describe('fail_on_existing_release: true', () => {
   });
 });
 
-describe('fail_on_existing_release omitted or false', () => {
+describe('fail_on_published_release omitted or false', () => {
   const uploaded = 'GET /7/assets';
 
   it.each<Record<string, string>>([
     {},
-    { fail_on_existing_release: '' },
-    { fail_on_existing_release: 'false' },
+    { fail_on_published_release: '' },
+    { fail_on_published_release: 'false' },
   ])('keeps every request with %j', async (inputs) => {
     releases = [row({})];
     expect(await step({ ...inputs, body: 'new' })).toBeUndefined();
