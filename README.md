@@ -92,6 +92,7 @@ A common case for GitHub releases is to upload your binary after its been valida
 Use the `with.files` input to declare a newline-delimited list of glob expressions matching the files
 you wish to upload to GitHub releases. If you'd like you can just list the files by name directly.
 If a tag already has a GitHub release, the existing release will be updated with the release assets.
+To fail instead, see [Fail if the release already exists](#fail-if-the-release-already-exists).
 
 Below is an example of uploading a single asset named `Release.txt`
 
@@ -173,6 +174,55 @@ and keep the `files` patterns relative to that directory.
       checksums/*.txt
 ```
 
+### Fail if the release already exists
+
+By default the action updates a release that already exists for the tag. To protect a
+published release, for example when a version was not bumped, set `fail_on_existing_release`:
+
+```yaml
+- name: Release
+  uses: softprops/action-gh-release@v3
+  with:
+    files: dist/*
+    fail_on_existing_release: true
+```
+
+- If the tag already has a published release or prerelease, the step fails before it changes
+  or uploads anything. The error names the release. Use a new tag, or remove the input to
+  update that release.
+- An existing draft for the tag is still reused. You can rerun a job that failed before
+  publishing, or prepare a draft with `draft: true` and publish it in a later step.
+- A git tag without a release is not a failure.
+- After the release is published, every other step, matrix job or rerun that sets this input
+  for the same tag fails.
+- A draft without a tag is not checked, because it never matches a published release.
+
+This is a check, not a lock. If a published release appears only after this run created its
+own draft, the action deletes that duplicate draft and fails. If the draft was not deleted,
+the error names it. Runs that overlap can still change the same release, so they still need
+the `concurrency` group shown above.
+
+**Prereleases with files:** `prerelease: true` publishes first and uploads afterwards. If an
+upload fails, the prerelease already exists, so a rerun with `fail_on_existing_release: true`
+fails too. To be able to rerun, upload to a draft and then publish it:
+
+```yaml
+- name: Upload to a draft
+  uses: softprops/action-gh-release@v3
+  with:
+    draft: true
+    prerelease: true
+    files: dist/*
+    fail_on_existing_release: true
+- name: Publish the draft
+  uses: softprops/action-gh-release@v3
+  with:
+    prerelease: true
+    fail_on_existing_release: true
+```
+
+Publishing a draft prerelease sends the `release.published` event, not `release.prereleased`.
+
 ### 📝 External release notes
 
 Many systems exist that can help generate release notes for you. This action supports
@@ -241,6 +291,7 @@ The following are optional as `step.with` keys
 | `name`                     | String  | Name of the release. defaults to tag name                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `tag_name`                 | String  | Tag for the release. Defaults to the tag that triggered the workflow. Set it for any other trigger, such as a branch push, a schedule or `workflow_dispatch`. The tag does not have to exist: GitHub creates it when the release is published. `refs/tags/<name>` values are normalized to `<name>`.                                                                                                                                                                                                                                                                                                                                                |
 | `fail_on_unmatched_files`  | Boolean | Indicator of whether to fail if `files` is empty or any of its globs match nothing. Defaults to false                                                                                                                                                                                                                                                                                                                                                                        |
+| `fail_on_existing_release` | Boolean | Fail before changing or uploading anything if the tag already has a published release or prerelease. An existing draft is still reused. Defaults to false, which updates the existing release. See [Fail if the release already exists](#fail-if-the-release-already-exists) |
 | `repository`               | String  | Name of a target repository in `<owner>/<repo>` format. Defaults to GITHUB_REPOSITORY env variable                                                                                                                                                                                                                                                                                                                                              |
 | `target_commitish`         | String  | Commitish value that determines where the Git tag is created from. Can be any branch or commit SHA. Defaults to repository default branch. When creating a new tag for an older commit, `github.token` may not have permission to create the ref; use a PAT or another token with sufficient contents permissions if you hit `403 Resource not accessible by integration`.                                                                 |
 | `token`                    | String  | Authorized GitHub token or PAT. Defaults to `${{ github.token }}` when omitted. Pass a PAT here: a `GITHUB_TOKEN` environment variable is ignored unless this input is `""`. A composite action that wraps this one should omit the input or pass `${{ inputs.token \|\| github.token }}`.                                                                                                                                                  |

@@ -117,6 +117,7 @@ describe('inputs through run()', () => {
     'preserve_order',
     'overwrite_files',
     'fail_on_unmatched_files',
+    'fail_on_existing_release',
     'generate_release_notes',
     'append_body',
     'make_latest',
