@@ -29,6 +29,7 @@
     - [4. Publish to another repository](#4-publish-to-another-repository)
   - [🚥 Limit releases to pushes to tags](#-limit-releases-to-pushes-to-tags)
   - [⬆️ Uploading release assets](#️-uploading-release-assets)
+  - [Fail if the release already exists](#fail-if-the-release-already-exists)
   - [📝 External release notes](#-external-release-notes)
   - [Rolling releases](#rolling-releases)
   - [💅 Customizing](#-customizing)
@@ -252,7 +253,9 @@ List file names or globs in `files`, one per line after a `|`. They are relative
 ### Fail if the release already exists
 
 By default the action updates a release that already exists for the tag. To protect a
-published release, for example when a version was not bumped, set `fail_on_existing_release`:
+published release, for example when a version was not bumped, set `fail_on_existing_release`.
+**This needs v3.2.0 or later.** Earlier versions only warn about an unexpected input and still
+update the release.
 
 ```yaml
 - name: Release
@@ -359,7 +362,7 @@ The following are optional as `step.with` keys
 | `name`                     | String  | Name of the release. defaults to tag name                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `tag_name`                 | String  | Tag for the release. Defaults to the tag that triggered the workflow. Set it for any other trigger, such as a branch push, a schedule or `workflow_dispatch`. The tag does not have to exist: GitHub creates it when the release is published. `refs/tags/<name>` values are normalized to `<name>`.                                                                                                                                                                                                                                                                                                                                                |
 | `fail_on_unmatched_files`  | Boolean | Indicator of whether to fail if `files` is empty or any of its globs match nothing. Defaults to false                                                                                                                                                                                                                                                                                                                                                                        |
-| `fail_on_existing_release` | Boolean | Fail before changing or uploading anything if the tag already has a published release or prerelease. An existing draft is still reused. Defaults to false, which updates the existing release. See [Fail if the release already exists](#fail-if-the-release-already-exists) |
+| `fail_on_existing_release` | Boolean | Fail before changing or uploading anything if the tag already has a published release or prerelease. An existing draft is still reused. Defaults to false, which updates the existing release. Needs v3.2.0 or later. See [Fail if the release already exists](#fail-if-the-release-already-exists) |
 | `repository`               | String  | Name of a target repository in `<owner>/<repo>` format. Defaults to GITHUB_REPOSITORY env variable. If the repository was renamed, the action warns and uses its current name                                                                                                                                                                                                                                                                                                                                              |
 | `target_commitish`         | String  | Commitish value that determines where the Git tag is created from. Can be any branch or commit SHA. Defaults to repository default branch. GitHub ignores it if the tag already exists. When creating a new tag for an older commit, `github.token` may not have permission to create the ref; use a PAT or another token with sufficient contents permissions if you hit `403 Resource not accessible by integration`.                                                                 |
 | `token`                    | String  | Authorized GitHub token or PAT. Defaults to `${{ github.token }}` when omitted. Pass a PAT here: a `GITHUB_TOKEN` environment variable is ignored unless this input is `""`. A composite action that wraps this one should omit the input or pass `${{ inputs.token \|\| github.token }}`.                                                                                                                                                  |

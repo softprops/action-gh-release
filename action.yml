@@ -25,7 +25,7 @@ inputs:
     description: "Upload artifacts one at a time in the provided order instead of using bounded parallel uploads. This does not control the final display order GitHub uses for release assets. Must be true or false."
     required: false
   files:
-    description: "Newline-delimited list of path globs for asset files to upload. Overlapping globs upload each matched path once. Directories are not uploaded: use `dist/**` for the files inside `dist`, or archive it first. Asset-only runs do not update release metadata. Put glob metacharacters in brackets to match them literally, for example `[[]1].zip` for `[1].zip`. `~/...` expands to the runner home directory. On Windows, both \\ and / path separators are accepted. GitHub may normalize raw asset filenames that contain special characters; the action restores the asset label when possible, but the final download name remains GitHub-controlled."
+    description: "Path globs for asset files to upload, separated by newlines or commas. Overlapping globs upload each matched path once. Directories are not uploaded: use `dist/**` for the files inside `dist`, or archive it first. Asset-only runs do not update release metadata. Put glob metacharacters in brackets to match them literally, for example `[[]1].zip` for `[1].zip`. `~/...` expands to the runner home directory. On Windows, both \\ and / path separators are accepted. GitHub may normalize raw asset filenames that contain special characters; the action restores the asset label when possible, but the final download name remains GitHub-controlled."
     required: false
   working_directory:
     description: "Base directory to resolve 'files' globs against. Defaults to the workspace root used by the action step."
