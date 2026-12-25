@@ -328,6 +328,11 @@ response is not independent proof of the stored bytes.
 existing draft release, set `draft: true` to keep it draft; if `draft` is omitted,
 the action will publish that draft after uploading assets.
 
+💡 A draft without a tag (`draft: true` on a branch push without `tag_name`) has nothing
+that identifies it. The action updates an existing draft without a tag, even if another
+workflow created it, and warns when the names differ. Set `tag_name` to keep drafts separate.
+From v3.2.0 it will reuse such a draft only if its name matches.
+
 💡 GitHub immutable releases lock assets after publication. When the provider
 reports `immutable: true`, the action refuses asset additions and replacements
 before sending mutations. Metadata-only edits and skipping existing files

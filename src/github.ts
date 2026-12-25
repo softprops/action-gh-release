@@ -553,6 +553,12 @@ const releaseAttempt = async (
   try {
     const existingRelease = _release;
     console.log(`Found release ${existingRelease.name} (with id=${existingRelease.id})`);
+    // Without a tag nothing identifies the draft, so this may be unrelated work.
+    if (!tag && (existingRelease.name || '') !== (config.input_name || '')) {
+      console.warn(
+        `⚠️ This run has no tag, so it updates the existing draft "${existingRelease.name || 'without a name'}" (${existingRelease.id}). Set tag_name to use a separate draft. v3.2.0 will reuse a draft without a tag only if its name matches.`,
+      );
+    }
 
     const update = planUpdate(config, tag, releaseBody(config), existingRelease);
     if (!update) {
