@@ -1,0 +1,28 @@
+README.md
+  h_9df9c32c3f321d 95,177-225,294
+__tests__/existing-release.test.ts
+  h_9df9c32c3f321d 1-413
+__tests__/inputs.test.ts
+  h_9df9c32c3f321d 120
+__tests__/util.test.ts
+  h_9df9c32c3f321d 191,318
+action.yml
+  h_9df9c32c3f321d 40-42
+dist/index.js
+  h_9df9c32c3f321d 1-7,10,13-16,18-22,27,29,40-41,45-46,48-52,54,56,65,67
+src/github.ts
+  h_9df9c32c3f321d 560-561,564-577,613-614,978,984,994,997,1002,1026-1033,1035,1044-1046,1053-1059,1122-1127,1173
+src/util.ts
+  h_9df9c32c3f321d 22,179
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "018045aeccb579d0fa66b230edb9fb6716d366da",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
