@@ -64,7 +64,7 @@ For code changes, run:
 - `npm run build`
 - `npm test`
 
-For runtime changes, test the committed bundle against the previous behavior and exact candidate SHA in [the consumer testbed](https://github.com/ruitest2/action-gh-release-test). Follow [RELEASE.md](RELEASE.md) for the full qualification gate. Keep run links and historical findings in the testbed's version journal, not here.
+Every PR runs the testbed's local contract drivers. For each hazard a change prevents, also test the ordinary workflow, including a second run. For runtime changes, test the committed bundle against the previous behavior and exact candidate SHA in [the consumer testbed](https://github.com/ruitest2/action-gh-release-test). Follow [RELEASE.md](RELEASE.md) for the full qualification gate. Keep run links and historical findings in the testbed's version journal, not here.
 
 Test actual HTTP requests and resulting state, not just callback configuration. Use the reviewed candidate gate on immutable upstream heads and requalify when head or base changes. Never run untrusted code with write credentials. Clean up only fixtures owned by the current run and verify their absence.
 
