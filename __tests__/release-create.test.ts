@@ -1,7 +1,7 @@
 import { getOctokit } from '@actions/github';
 import { createServer, type Server } from 'http';
 import { type AddressInfo } from 'net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { GitHubReleaser, release, type Release } from '../src/github';
 import { parseConfig, type Config } from '../src/util';
 
@@ -19,6 +19,48 @@ const closeServer = async (server: Server): Promise<void> => {
     server.close((error) => (error ? reject(error) : resolve()));
   });
 };
+
+describe('a draft without a tag', () => {
+  const draft = {
+    id: 7,
+    tag_name: '',
+    name: 'dev nightly',
+    body: 'notes',
+    draft: true,
+    prerelease: false,
+    target_commitish: 'main',
+    upload_url: '',
+    html_url: '',
+    assets: [],
+  } satisfies Release;
+  it.each([
+    ['main nightly', '', true],
+    ['dev nightly', '', false],
+    ['main nightly', 'v1', false],
+  ])('named %j with tag %j warns about reuse: %s', async (name, tag, warns) => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const existing = { ...draft, tag_name: tag };
+    const releaser = {
+      getReleaseByTag: vi.fn().mockRejectedValue({ status: 404 }),
+      releaseCandidatePages: async function* () {
+        yield { data: [existing] };
+      },
+      updateRelease: vi.fn().mockResolvedValue({ data: { ...existing, name } }),
+    } as unknown as GitHubReleaser;
+    const config = parseConfig({
+      GITHUB_REPOSITORY: 'owner/repo',
+      GITHUB_REF: 'refs/heads/main',
+      INPUT_DRAFT: 'true',
+      INPUT_NAME: name,
+      INPUT_TAG_NAME: tag,
+    });
+    await expect(release(config, releaser)).resolves.toMatchObject({ created: false });
+    const messages = warn.mock.calls.flat().join('\n');
+    warn.mockRestore();
+    if (warns) expect(messages).toMatch(/updates the existing draft "dev nightly" \(7\)/);
+    else expect(messages).toBe('');
+  });
+});
 
 describe('release mutation transport', () => {
   let server: Server;
