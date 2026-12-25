@@ -1,0 +1,61 @@
+name: contracts
+
+# Local fault-injection drivers from the consumer testbed. They run the committed
+# bundle against a loopback server with a synthetic token, so forks and Dependabot
+# get the same coverage. Never add secrets or write permissions here.
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  # Reviewed testbed revision. Update it in the PR that needs new expectations.
+  TESTBED_SHA: 8679efe1d78340c34ee14485fcd0cf197465a0b8
+  # Regression groups that this branch already satisfies.
+  REGRESSIONS: names states
+
+jobs:
+  contracts:
+    name: contracts (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # Windows runs the filename and input scenarios. The rest need POSIX limits.
+        include:
+          - { os: ubuntu-24.04, drivers: all }
+          - { os: windows-2025, drivers: regressions }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: action
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ruitest2/action-gh-release-test
+          ref: ${{ env.TESTBED_SHA }}
+          path: testbed
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: action/.tool-versions
+          package-manager-cache: false
+      - name: Run contract drivers on the committed bundle
+        env:
+          CONTRACTS: ${{ matrix.drivers }}
+        run: |
+          root=$(node -p 'process.cwd()')
+          read -ra groups <<< "$REGRESSIONS"
+          bash testbed/scripts/contracts.sh "$root/action" "$(git -C action rev-parse HEAD)" "${groups[@]}"
