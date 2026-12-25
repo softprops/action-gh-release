@@ -34,6 +34,7 @@ export interface Release {
   prerelease: boolean;
   assets: RemoteAsset[];
   immutable?: boolean;
+  discussion_url?: string;
 }
 
 export interface ReleaseResult {
@@ -617,67 +618,150 @@ const releaseAttempt = async (
 };
 
 /**
- * Finalizes a release by unmarking it as "draft" (if relevant)
- * after all artifacts have been uploaded.
+ * Publishes a draft after all artifacts have been uploaded.
  *
  * @param config - Release configuration as specified by user
  * @param releaser - The GitHub API wrapper for release operations
  * @param release - The existing release to be finalized
- * @param maxRetries - The maximum number of attempts to finalize the release
+ * @param releaseWasCreated - Whether this run created the draft and may remove it
  */
 export const finalizeRelease = async (
   config: Config,
   releaser: Releaser,
   release: Release,
   releaseWasCreated: boolean = false,
-  maxRetries: number = 3,
 ): Promise<Release> => {
   if (config.input_draft === true || release.draft === false) {
     return release;
   }
 
   const [owner, repo] = config.github_repository.split('/');
-  // An interrupted PATCH may already have published the draft. Do not replay it.
-  return withRetries('Finalizing release', Math.min(1, maxRetries), async () => {
+  const params = { owner, repo, release_id: release.id };
+  const publish = async () => {
+    const { data } = await releaser.finalizeRelease({
+      ...params,
+      make_latest: config.input_make_latest,
+      discussion_category_name: config.input_discussion_category_name,
+    });
+    return data;
+  };
+
+  try {
+    return await publish();
+  } catch (error) {
+    if (isTagCreationBlockedError(error) && releaseWasCreated) {
+      return rejectBlockedTag(releaser, owner, repo, release);
+    }
+    if (!isAmbiguousWrite(error)) throw publicationRejected(release, error);
+    console.warn(
+      `⚠️ No confirmation that release ${release.id} was published (${writeOutcome(error)}). Checking its state...`,
+    );
+  }
+
+  let current = await observePublication(config, releaser, params, release);
+  if (!current.draft) return current;
+
+  // Two matching reads show an untouched draft. Publishing is a single state
+  // change on this ID, so one more request cannot publish anything else.
+  console.log(`Release ${release.id} is still an unchanged draft; publishing it once more...`);
+  try {
+    return await publish();
+  } catch (error) {
+    if (!isAmbiguousWrite(error)) throw publicationRejected(release, error);
+    current = await observePublication(config, releaser, params, release);
+    if (!current.draft) return current;
+    throw new Error(
+      `Could not publish release ${release.id} for tag ${release.tag_name}; it is still a draft with its assets uploaded. Rerun this step or publish it from the releases page. Last response: ${writeOutcome(error)}.`,
+      { cause: error },
+    );
+  }
+};
+
+// The provider may have applied the write: no response, a timeout or a server error.
+function isAmbiguousWrite(error: unknown): boolean {
+  const status = getErrorStatus(error);
+  return status === undefined || status === 408 || status >= 500;
+}
+
+// Server errors can carry unrelated diagnostics. Report the outcome, not the body.
+function writeOutcome(error: unknown): string {
+  const status = getErrorStatus(error);
+  return status !== undefined && asRecord(error)?.response ? `HTTP ${status}` : 'no response';
+}
+
+// A client error is definitive, so GitHub's validation message is the useful part.
+function publicationRejected(release: Release, error: unknown): Error {
+  const reason = errorMessage(error).replace(/\s+/g, ' ').slice(0, 1000);
+  return new Error(
+    `Could not publish release ${release.id} for tag ${release.tag_name} (HTTP ${getErrorStatus(error)}). GitHub response: ${reason}`,
+    { cause: error },
+  );
+}
+
+/**
+ * Reads the release by ID after an unconfirmed publication. Returns it once it is
+ * published, or when it is still the same draft on two reads a second apart.
+ * Fails when the state cannot be read or no longer matches what this run prepared.
+ */
+async function observePublication(
+  config: Config,
+  releaser: Releaser,
+  params: { owner: string; repo: string; release_id: number },
+  expected: Release,
+): Promise<Release> {
+  const uncertain = (reason: string, cause?: unknown) =>
+    new Error(
+      `Publication of release ${expected.id} for tag ${expected.tag_name} is unconfirmed: ${reason}. Inspect the release before rerunning.`,
+      { cause },
+    );
+  for (let attempt = 0; ; attempt++) {
+    let current: Release;
     try {
-      const { data } = await releaser.finalizeRelease({
-        owner,
-        repo,
-        release_id: release.id,
-        make_latest: config.input_make_latest,
-        discussion_category_name: config.input_discussion_category_name,
-      });
-
-      return data;
+      current = (await releaser.getRelease(params)).data;
     } catch (error) {
-      if (!releaseWasCreated || !release.draft || !isTagCreationBlockedError(error)) {
-        return new RetryFailure(error);
-      }
-
-      let deleted = false;
-      try {
-        console.log(
-          `🧹 Deleting draft release ${release.id} for tag ${release.tag_name} because tag creation is blocked by repository rules...`,
-        );
-        await releaser.deleteRelease({
-          owner,
-          repo,
-          release_id: release.id,
-        });
-        deleted = true;
-      } catch (cleanupError) {
-        console.warn(`error deleting orphan draft release ${release.id}: ${cleanupError}`);
-      }
-
-      const cleanupResult = deleted
-        ? `Deleted draft release ${release.id} to avoid leaving an orphaned draft release.`
-        : `Failed to delete draft release ${release.id}; manual cleanup may still be required.`;
-      throw new Error(
-        `Tag creation for ${release.tag_name} is blocked by repository rules. ${cleanupResult}`,
+      const status = getErrorStatus(error);
+      throw uncertain(
+        status === 404
+          ? 'it no longer exists'
+          : `its state could not be read (${writeOutcome(error)})`,
+        error,
       );
     }
-  });
-};
+    const identity = ['id', 'tag_name'] as const;
+    const changed = (
+      current.draft ? ([...identity, 'target_commitish', 'prerelease'] as const) : identity
+    ).find((field) => current[field] !== expected[field]);
+    if (changed) throw uncertain(`its ${changed} changed`);
+    if (!current.draft) {
+      if (config.input_discussion_category_name && !current.discussion_url)
+        console.warn(`⚠️ Release ${current.id} was published without a linked discussion.`);
+      return current;
+    }
+    if (attempt > 0) return current;
+    await sleep(1000);
+  }
+}
+
+async function rejectBlockedTag(
+  releaser: Releaser,
+  owner: string,
+  repo: string,
+  release: Release,
+): Promise<never> {
+  let cleanupResult = `Deleted draft release ${release.id} to avoid leaving an orphaned draft release.`;
+  try {
+    console.log(
+      `🧹 Deleting draft release ${release.id} for tag ${release.tag_name} because tag creation is blocked by repository rules...`,
+    );
+    await releaser.deleteRelease({ owner, repo, release_id: release.id });
+  } catch (cleanupError) {
+    console.warn(`error deleting orphan draft release ${release.id}: ${cleanupError}`);
+    cleanupResult = `Failed to delete draft release ${release.id}; manual cleanup may still be required.`;
+  }
+  throw new Error(
+    `Tag creation for ${release.tag_name} is blocked by repository rules. ${cleanupResult}`,
+  );
+}
 
 /**
  * Finds a release by tag name.
