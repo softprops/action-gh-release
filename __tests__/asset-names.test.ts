@@ -50,6 +50,12 @@ describe('planAssets with provider filename normalization', () => {
     },
   );
 
+  it('skips but never replaces an asset that differs in case and is labeled with the filename', () => {
+    const existing = asset(5, 'app.zip', 'App.zip');
+    expect(planAssets(['App.zip'], [existing], false).get('App.zip')?.id).toBe(5);
+    expect(() => planAssets(['App.zip'], [existing], true)).toThrow(/Ambiguous/);
+  });
+
   it('uses exact names for servers that keep them', () => {
     const assets = [asset(5, 'a~b.txt'), asset(6, 'a.b.txt'), asset(7, 'A.b.txt')];
     const files = ['a~b.txt', 'a.b.txt'];

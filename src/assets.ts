@@ -60,14 +60,13 @@ export function planAssets(
     const match = exact ?? normalized;
     // Skipping means "this file is already there". Another file can hold the stored
     // name: its label then normalizes to it, or the name differs in case. A label
-    // edited by hand does neither.
-    if (match && match.name !== name) {
-      const label = match.label || name;
+    // edited by hand does neither, and a label equal to the filename claims the asset.
+    if (match && match.name !== name && match.label !== name) {
       const other =
         match.name !== stored
           ? match.name
-          : label !== name && storedAssetName(label) === match.name
-            ? label
+          : match.label && storedAssetName(match.label) === match.name
+            ? match.label
             : undefined;
       if (other !== undefined) {
         throw new Error(
