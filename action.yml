@@ -13,7 +13,7 @@ inputs:
     description: "Gives the release a custom name. Defaults to tag name"
     required: false
   tag_name:
-    description: "Gives a tag name. Defaults to github.ref_name. refs/tags/<name> values are normalized to <name>."
+    description: "Tag for the release. Defaults to the tag that triggered the workflow. Required for other triggers, such as a branch push, a schedule or workflow_dispatch; no git tag has to exist first. refs/tags/<name> values are normalized to <name>."
     required: false
   draft:
     description: "Keeps the release as a draft. Defaults to false. When reusing an existing draft release, set this to true to keep it draft; omit it to publish after upload. On immutable-release repositories, use this for prereleases that upload assets and publish the draft later."
@@ -25,7 +25,7 @@ inputs:
     description: "Upload artifacts one at a time in the provided order instead of using bounded parallel uploads. This does not control the final display order GitHub uses for release assets."
     required: false
   files:
-    description: "Newline-delimited list of path globs for asset files to upload. Overlapping globs upload each matched path once. Asset-only runs do not update release metadata. Escape glob metacharacters when matching literal filenames that contain them. `~/...` expands to the runner home directory. On Windows, both \\ and / path separators are accepted. GitHub may normalize raw asset filenames that contain special characters; the action restores the asset label when possible, but the final download name remains GitHub-controlled."
+    description: "Newline-delimited list of path globs for asset files to upload. Overlapping globs upload each matched path once. Asset-only runs do not update release metadata. Put glob metacharacters in brackets to match them literally, for example `[[]1].zip` for `[1].zip`. `~/...` expands to the runner home directory. On Windows, both \\ and / path separators are accepted. GitHub may normalize raw asset filenames that contain special characters; the action restores the asset label when possible, but the final download name remains GitHub-controlled."
     required: false
   working_directory:
     description: "Base directory to resolve 'files' globs against. Defaults to the workspace root used by the action step."
@@ -41,7 +41,7 @@ inputs:
     description: "Repository to make releases against, in <owner>/<repo> format"
     required: false
   token:
-    description: "Authorized GitHub token or PAT. Defaults to github.token when omitted. A non-empty explicit token overrides GITHUB_TOKEN. Passing an empty string treats the token as unset."
+    description: "Authorized GitHub token or PAT. Defaults to github.token when omitted, so a GITHUB_TOKEN environment variable is ignored unless this input is an empty string. Pass a PAT through this input."
     required: false
     default: ${{ github.token }}
   target_commitish:
@@ -64,7 +64,7 @@ inputs:
     description: "Specifies whether this release should be set as the latest release for the repository. Drafts and prereleases cannot be set as latest. Can be `true`, `false`, or `legacy`. Uses GitHub api default if not provided"
     required: false
 env:
-  GITHUB_TOKEN: "As provided by Github Actions"
+  GITHUB_TOKEN: "Used only when the token input is an empty string"
 outputs:
   url:
     description: "URL to the Release HTML Page"
