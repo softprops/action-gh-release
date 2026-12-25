@@ -1,0 +1,22 @@
+README.md
+  h_9df9c32c3f321d 243,261-264
+__tests__/inputs.test.ts
+  h_9df9c32c3f321d 148-176
+action.yml
+  h_9df9c32c3f321d 38
+dist/index.js
+  h_9df9c32c3f321d 66
+src/run.ts
+  h_9df9c32c3f321d 24-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "2053e2bc6a2dd5cad987912d7dd6655e3e4bb029",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
