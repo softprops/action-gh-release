@@ -2,6 +2,7 @@ import * as glob from 'glob';
 import { statSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import * as pathLib from 'path';
+import { warning } from '@actions/core';
 
 export interface Config {
   github_token: string;
@@ -111,6 +112,33 @@ const parseToken = (env: Env): string => {
   return env.GITHUB_TOKEN?.trim() || '';
 };
 
+// What an unrecognized value currently does. It has always meant false.
+const falseEffects = {
+  draft: 'The release will be published, not kept as a draft.',
+  prerelease: 'The release will be a regular release, even if it is a prerelease now.',
+  preserve_order: 'Files may be uploaded in parallel.',
+  overwrite_files: 'Existing assets will be kept and matching files skipped.',
+  fail_on_unmatched_files: 'Patterns that match nothing will only log a message.',
+  generate_release_notes: 'Release notes will not be generated.',
+  append_body: 'Supplied notes will replace the existing body.',
+};
+
+const parseBoolean = (env: Env, name: keyof typeof falseEffects): boolean | undefined => {
+  const raw = env[`INPUT_${name.toUpperCase()}`];
+  if (!raw) return undefined;
+  const value = raw.trim().toLowerCase();
+  if (value !== 'true' && value !== 'false') {
+    warnUnrecognized(name, raw, `"true" or "false"`, `treated as false. ${falseEffects[name]}`);
+  }
+  return value === 'true';
+};
+
+const warnUnrecognized = (name: string, raw: string, expected: string, effect: string) => {
+  warning(
+    `Input ${name} is ${JSON.stringify(raw.slice(0, 100))}, not ${expected}. It is ${effect} v3.2.0 will reject this value.`,
+  );
+};
+
 export const parseConfig = (env: Env): Config => {
   return {
     github_token: parseToken(env),
@@ -122,18 +150,16 @@ export const parseConfig = (env: Env): Config => {
     input_body_path: env.INPUT_BODY_PATH,
     input_files: parseInputFiles(env.INPUT_FILES || ''),
     input_working_directory: env.INPUT_WORKING_DIRECTORY || undefined,
-    input_overwrite_files: env.INPUT_OVERWRITE_FILES
-      ? env.INPUT_OVERWRITE_FILES == 'true'
-      : undefined,
-    input_draft: env.INPUT_DRAFT ? env.INPUT_DRAFT === 'true' : undefined,
-    input_preserve_order: env.INPUT_PRESERVE_ORDER ? env.INPUT_PRESERVE_ORDER == 'true' : undefined,
-    input_prerelease: env.INPUT_PRERELEASE ? env.INPUT_PRERELEASE == 'true' : undefined,
-    input_fail_on_unmatched_files: env.INPUT_FAIL_ON_UNMATCHED_FILES == 'true',
+    input_overwrite_files: parseBoolean(env, 'overwrite_files'),
+    input_draft: parseBoolean(env, 'draft'),
+    input_preserve_order: parseBoolean(env, 'preserve_order'),
+    input_prerelease: parseBoolean(env, 'prerelease'),
+    input_fail_on_unmatched_files: parseBoolean(env, 'fail_on_unmatched_files') ?? false,
     input_target_commitish: env.INPUT_TARGET_COMMITISH || undefined,
     input_discussion_category_name: env.INPUT_DISCUSSION_CATEGORY_NAME || undefined,
-    input_generate_release_notes: env.INPUT_GENERATE_RELEASE_NOTES == 'true',
+    input_generate_release_notes: parseBoolean(env, 'generate_release_notes') ?? false,
     input_previous_tag: env.INPUT_PREVIOUS_TAG?.trim() || undefined,
-    input_append_body: env.INPUT_APPEND_BODY == 'true',
+    input_append_body: parseBoolean(env, 'append_body') ?? false,
     input_make_latest: parseMakeLatest(env.INPUT_MAKE_LATEST),
   };
 };
@@ -141,6 +167,14 @@ export const parseConfig = (env: Env): Config => {
 const parseMakeLatest = (value: string | undefined): 'true' | 'false' | 'legacy' | undefined => {
   if (value === 'true' || value === 'false' || value === 'legacy') {
     return value;
+  }
+  if (value) {
+    warnUnrecognized(
+      'make_latest',
+      value,
+      '"true", "false" or "legacy"',
+      "ignored. GitHub's default applies, which can mark this release as latest.",
+    );
   }
   return undefined;
 };
