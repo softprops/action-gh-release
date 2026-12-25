@@ -10,7 +10,16 @@ import {
   validateAssetPaths,
   verifyReleaseAsset,
 } from './assets';
-import { errorMessage, isTag, parseConfig, paths, releaseBody, uploadUrl } from './util';
+import {
+  errorMessage,
+  isTag,
+  parseConfig,
+  paths,
+  releaseBody,
+  unmatchedPattern,
+  uploadUrl,
+} from './util';
+import { currentRepository } from './repository';
 import { requestBudget, uploadQueue } from './upload-queue';
 import { ReplacementGate, replacementLimit } from './replacement';
 import { checkDigest } from './upload-transport';
@@ -20,7 +29,10 @@ export async function run(): Promise<void> {
   try {
     const config = parseConfig(env);
     if (!config.input_tag_name && !isTag(config.github_ref) && !config.input_draft) {
-      throw new Error(`⚠️ GitHub Releases requires a tag`);
+      const trigger = config.github_ref ? `${config.github_ref} is not a tag` : 'there is no ref';
+      throw new Error(
+        `⚠️ GitHub Releases requires a tag. tag_name is empty and the ref that triggered this workflow does not supply one: ${trigger}. Set tag_name, or run this step only for tags with "if: github.ref_type == 'tag'". A draft (draft: true) does not need a tag.`,
+      );
     }
     // The runner passes the same empty value for an omitted input and an empty expression.
     if (config.input_fail_on_unmatched_files && !config.input_files?.length) {
@@ -30,14 +42,16 @@ export async function run(): Promise<void> {
     }
     const sizes = new Map<string, number>();
     const unmatched: string[] = [];
+    const directories = new Set<string>();
     const files = config.input_files?.length
-      ? paths(config.input_files, config.input_working_directory, sizes, unmatched)
+      ? paths(config.input_files, config.input_working_directory, sizes, unmatched, directories)
       : [];
     unmatched.forEach((pattern) => {
+      const message = unmatchedPattern(pattern, directories.has(pattern));
       if (config.input_fail_on_unmatched_files) {
-        throw new Error(`⚠️  Pattern '${pattern}' does not match any files.`);
+        throw new Error(`⚠️  ${message}`);
       } else {
-        console.warn(`🤔 Pattern '${pattern}' does not match any files.`);
+        console.warn(`🤔 ${message}`);
       }
     });
     config.input_body = releaseBody(config);
@@ -58,6 +72,13 @@ export async function run(): Promise<void> {
     const releaseResult = await release(config, releaser, undefined, files);
     let rel = releaseResult.release;
     const releaseWasCreated = releaseResult.created;
+    const repository = currentRepository(config.github_repository, rel);
+    if (repository !== config.github_repository) {
+      console.warn(
+        `⚠️ Repository ${config.github_repository} is now ${repository}. This run uses the new name. If you set repository, change it to ${repository}.`,
+      );
+      config.github_repository = repository;
+    }
     const uploaded = new Map<number, Pick<RemoteAsset, 'name' | 'size'>>();
     const digests = new Map<number, string>();
     if (files.length) {

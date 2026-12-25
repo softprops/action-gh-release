@@ -137,7 +137,9 @@ describe('run', () => {
 
     await run();
 
-    expect(mocks.setFailed).toHaveBeenCalledWith('⚠️ GitHub Releases requires a tag');
+    expect(mocks.setFailed).toHaveBeenCalledWith(
+      expect.stringContaining('⚠️ GitHub Releases requires a tag'),
+    );
     expect(mocks.release).not.toHaveBeenCalled();
   });
 
@@ -212,7 +214,13 @@ describe('run', () => {
 
     await run();
 
-    expect(mocks.paths).toHaveBeenCalledWith(['dist/*.zip'], 'fixture', expect.any(Map), []);
+    expect(mocks.paths).toHaveBeenCalledWith(
+      ['dist/*.zip'],
+      'fixture',
+      expect.any(Map),
+      [],
+      expect.any(Set),
+    );
     expect(mocks.upload).toHaveBeenCalledWith(
       config,
       mocks.releaser,

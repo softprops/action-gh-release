@@ -222,6 +222,7 @@ function* patternFiles(
   pattern: string,
   cwd?: string,
   sizes?: Map<string, number>,
+  directories?: Set<string>,
 ): Generator<string> {
   // Explicit basenames need no glob walk. Leave paths, escapes, expansion
   // and metacharacters to glob, including platform-specific normalization.
@@ -235,30 +236,40 @@ function* patternFiles(
       if (info.isFile()) {
         sizes?.set(file, info.size);
         yield file;
-      }
+      } else if (info.isDirectory()) directories?.add(pattern);
     } catch {
       // Ignore matches that can no longer be read.
     }
   }
 }
 
-// Walk each pattern once. Optionally collect sizes and the patterns without a file.
+// Walk each pattern once. Optionally collect sizes, the patterns without a file
+// and the patterns that matched a directory.
 export const paths = (
   patterns: string[],
   cwd?: string,
   sizes?: Map<string, number>,
   unmatched?: string[],
+  directories?: Set<string>,
 ): string[] => {
   const files = new Set<string>();
   for (const pattern of patterns) {
     let matched = false;
-    for (const file of patternFiles(pattern, cwd, sizes)) {
+    for (const file of patternFiles(pattern, cwd, sizes, directories)) {
       matched = true;
       files.add(file);
     }
     if (!matched) unmatched?.push(pattern);
   }
   return [...files];
+};
+
+export const unmatchedPattern = (pattern: string, directory: boolean): string => {
+  const message = `Pattern '${pattern}' does not match any files`;
+  if (!directory) return `${message}.`;
+  // A pattern that is already recursive found no file at any depth.
+  if (/(^|[\\/])\*\*([\\/]\*)?[\\/]*$/.test(pattern)) return `${message}, only empty directories.`;
+  return `${message}, only directories, which cannot be uploaded. Use '${pattern.replace(/[\\/]+$/, '')}/**' to upload the files inside, or archive the directory and upload the archive.`;
 };
 
 export const isTag = (ref: string): boolean => {
