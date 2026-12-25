@@ -1,0 +1,28 @@
+src/util.ts
+  h_9df9c32c3f321d 5,59,67,73-75,125,127,140-145,160
+action.yml
+  h_9df9c32c3f321d 10,38
+__tests__/util.test.ts
+  h_9df9c32c3f321d 222,240
+__tests__/inputs.test.ts
+  h_9df9c32c3f321d 87-88,92-95,159-160,162,164,196-205
+dist/index.js
+  h_9df9c32c3f321d 1-5,7,10,13-14,16,18,22,27,29,40-41,45-46,48-52,54,56,65,67
+src/run.ts
+  h_9df9c32c3f321d 1,39-41
+README.md
+  h_9df9c32c3f321d 355,364,383-385,392-395
+.github/workflows/contracts.yml
+  h_9df9c32c3f321d 20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "921571187cc8bbadec441585687973f37acfb44b",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
