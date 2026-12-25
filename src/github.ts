@@ -557,10 +557,24 @@ export const release = async (
   releaser: Releaser,
   maxRetries: number = 3,
   files: readonly string[] = [],
-): Promise<ReleaseResult> =>
-  withRetries('Creating release', maxRetries, (remaining) =>
+): Promise<ReleaseResult> => {
+  const result = await withRetries('Creating release', maxRetries, (remaining) =>
     releaseAttempt(config, releaser, remaining, files),
   );
+  // The response to a metadata update can show that someone else published the draft.
+  if (!result.created)
+    rejectPublished(config, result.release, ' It was published while this run was updating it.');
+  return result;
+};
+
+// Uses only what the ordinary reads and responses show. This is a check, not a lock.
+function rejectPublished(config: Config, release: Release, note: string = ''): void {
+  if (!config.input_fail_on_existing_release || release.draft) return;
+  const kind = release.prerelease ? 'prerelease' : 'release';
+  throw new Error(
+    `⚠️ fail_on_existing_release is true, but tag ${release.tag_name} already has a published ${kind}: ${release.html_url} (ID ${release.id}).${note} Use a new tag, or remove fail_on_existing_release to update the existing release.`,
+  );
+}
 
 const releaseAttempt = async (
   config: Config,
@@ -595,6 +609,8 @@ const releaseAttempt = async (
     console.log(`⚠️ Unexpected error fetching GitHub release for tag ${tag}: ${error}`);
     throw error;
   }
+
+  if (_release) rejectPublished(config, _release);
 
   // Reject names the provider cannot tell apart before creating or editing anything.
   validateAssetPaths(files, releaser.renamesAssets !== false);
@@ -959,13 +975,13 @@ async function cleanupCreatedDuplicateDraftRelease(
   tag: string,
   canonicalReleaseId: number,
   createdRelease: Release,
-): Promise<void> {
+): Promise<boolean> {
   if (
     createdRelease.id === canonicalReleaseId ||
     !createdRelease.draft ||
     createdRelease.assets.length > 0
   ) {
-    return;
+    return false;
   }
 
   try {
@@ -975,12 +991,15 @@ async function cleanupCreatedDuplicateDraftRelease(
       repo,
       release_id: createdRelease.id,
     });
+    return true;
   } catch (error) {
     console.warn(`error deleting duplicate release ${createdRelease.id}: ${error}`);
+    return false;
   }
 }
 
 async function canonicalizeCreatedRelease(
+  config: Config,
   releaser: Releaser,
   owner: string,
   repo: string,
@@ -1002,9 +1021,16 @@ async function canonicalizeCreatedRelease(
       recentReleases = recentReleases.filter(({ id }) => id <= createdRelease.id);
     }
 
-    const canonicalRelease = pickCanonicalRelease(recentReleases, releaseByTag);
+    // Either read alone can show a release that someone else published, even our own draft.
+    const published =
+      config.input_fail_on_existing_release &&
+      [releaseByTag, ...recentReleases].find(
+        (release) =>
+          release && !release.draft && (createdRelease.draft || release.id !== createdRelease.id),
+      );
+    const canonicalRelease = published || pickCanonicalRelease(recentReleases, releaseByTag);
     if (canonicalRelease) {
-      if (canonicalRelease.id !== createdRelease.id) {
+      if (canonicalRelease.id !== createdRelease.id && !published) {
         console.log(
           `↪️ Using release ${canonicalRelease.id} for tag ${tag} instead of duplicate draft ${createdRelease.id}`,
         );
@@ -1013,15 +1039,22 @@ async function canonicalizeCreatedRelease(
       const refreshedCreatedRelease = recentReleases.find(
         (release) => release.id === createdRelease.id,
       );
-      if (refreshedCreatedRelease) {
-        await cleanupCreatedDuplicateDraftRelease(
+      const removed =
+        !!refreshedCreatedRelease &&
+        (await cleanupCreatedDuplicateDraftRelease(
           releaser,
           owner,
           repo,
           tag,
           canonicalRelease.id,
           refreshedCreatedRelease,
-        );
+        ));
+      if (published) {
+        const leftover =
+          published.id === createdRelease.id
+            ? ' This run created it as a draft, but did not publish it.'
+            : ` This run also created release ${createdRelease.id} and did not delete it. Delete it if you do not need it.`;
+        rejectPublished(config, published, removed ? '' : leftover);
       }
       return canonicalRelease;
     }
@@ -1084,6 +1117,12 @@ async function createRelease(
       // matching result; ownership is uncertain, so never clean it up as ours.
       if (errorStatus !== undefined && errorStatus >= 500 && errorStatus < 600) {
         const found = await findTagFromReleases(releaser, owner, repo, tag, maxRetries, name);
+        if (found)
+          rejectPublished(
+            config,
+            found,
+            ' The response to the create request was lost, so this run may have created it.',
+          );
         if (
           found &&
           found.tag_name === tag &&
@@ -1129,6 +1168,7 @@ async function createRelease(
 
   // A failure reconciling a confirmed POST is never a create failure.
   const canonical = await canonicalizeCreatedRelease(
+    config,
     releaser,
     owner,
     repo,
