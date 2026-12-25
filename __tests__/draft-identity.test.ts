@@ -236,6 +236,15 @@ describe('a draft without a tag', () => {
     expect(releases.map(({ id }) => id)).toEqual([50, 8]);
   });
 
+  it('rejects generated notes before any request', async () => {
+    const inputs = { ...draft, generate_release_notes: 'true' };
+    await expect(run(inputs)).rejects.toThrow(/generate_release_notes needs tag_name/);
+    expect(trace).toEqual([]);
+    await expect(run({ ...inputs, tag_name: 'v1' })).resolves.toMatchObject({
+      release: { tag_name: 'v1', body: 'Fresh notes' },
+    });
+  });
+
   it('still recognizes a server that keeps filenames', async () => {
     graphql = false;
     const files = ['a/app~1.zip', 'b/app.1.zip'];

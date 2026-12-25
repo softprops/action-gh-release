@@ -530,6 +530,11 @@ const releaseAttempt = async (
     normalizeTagName(config.input_tag_name) ||
     (isTag(config.github_ref) ? config.github_ref.replace('refs/tags/', '') : '');
 
+  if (config.input_generate_release_notes && !tag) {
+    throw new Error(
+      '⚠️ generate_release_notes needs tag_name: GitHub cannot generate notes for a draft without a tag.',
+    );
+  }
   if (config.input_generate_release_notes && config.input_previous_tag) {
     console.log(`📝 Generating release notes using previous tag ${config.input_previous_tag}`);
   }

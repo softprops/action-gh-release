@@ -334,7 +334,7 @@ by its `name`. A rerun updates the draft without a tag that has exactly the same
 creates a new draft if there is none. Drafts without a name match each other. If several
 drafts match, the step fails and lists their IDs before changing anything. Give each workflow
 its own `name`, or set `tag_name`. A changing name, such as one with a date, creates a new
-draft each time.
+draft each time. `generate_release_notes` needs a tag and fails without one.
 
 💡 GitHub immutable releases lock assets after publication. When the provider
 reports `immutable: true`, the action refuses asset additions and replacements
