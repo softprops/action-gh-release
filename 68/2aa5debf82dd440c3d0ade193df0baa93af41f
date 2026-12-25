@@ -1,0 +1,22 @@
+__tests__/github.test.ts
+  h_9df9c32c3f321d 436-455
+__tests__/read-retry.test.ts
+  h_9df9c32c3f321d 5,45-145
+dist/index.js
+  h_9df9c32c3f321d 34
+src/assets.ts
+  h_9df9c32c3f321d 322-326,328-335
+src/github.ts
+  h_9df9c32c3f321d 272-273,374-382,385-386
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "682aa5debf82dd440c3d0ade193df0baa93af41f",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
