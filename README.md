@@ -311,6 +311,9 @@ Before publishing a draft the action checks upload receipts against the release
 inventory, including any available SHA-256 digests. A mismatch, inconsistent
 identity, or missing upload blocks publication. This cannot undo writes to an
 already published release or prevent changes after verification.
+If the publish request ends without a clear answer, the action reads that release
+by ID. It continues if the release is published, and repeats the request once if it
+is still the same draft. Otherwise it fails and names the release to inspect.
 Providers without SHA-256 digests retain normal upload behavior; a successful
 response is not independent proof of the stored bytes.
 

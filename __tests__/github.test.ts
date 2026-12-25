@@ -14,6 +14,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { inspect } from 'node:util';
+import type { Config } from '../src/util';
 import { afterEach, assert, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 const acceptedUpload =
@@ -1170,15 +1171,16 @@ describe('github', () => {
           releaser,
           draftRelease,
           false,
-          1,
         ),
-      ).rejects.toThrow('Finalizing release failed after 1 attempt (HTTP 422).');
+      ).rejects.toThrow(
+        /Could not publish release 1 for tag v1\.0\.0 \(HTTP 422\)\. GitHub response:/,
+      );
 
       expect(finalizeReleaseSpy).toHaveBeenCalledTimes(1);
       expect(deleteReleaseSpy).not.toHaveBeenCalled();
     });
 
-    it('retries malformed tag-rule errors without deleting the draft', async () => {
+    it('reports malformed tag-rule errors without deleting the draft', async () => {
       const finalizeReleaseSpy = vi.fn().mockRejectedValue({
         status: 422,
         response: {
@@ -1202,12 +1204,115 @@ describe('github', () => {
           releaser,
           draftRelease,
           true,
-          1,
         ),
-      ).rejects.toThrow('Finalizing release failed after 1 attempt (HTTP 422).');
+      ).rejects.toThrow(
+        /Could not publish release 1 for tag v1\.0\.0 \(HTTP 422\)\. GitHub response:/,
+      );
 
       expect(finalizeReleaseSpy).toHaveBeenCalledOnce();
       expect(deleteReleaseSpy).not.toHaveBeenCalled();
+    });
+
+    describe('after an unconfirmed publication', () => {
+      const lost = { status: 502, message: 'private-message', response: { status: 502 } };
+      const publishedRelease = { ...draftRelease, draft: false };
+      const attempt = async (
+        writes: Array<Release | object>,
+        reads: Array<Partial<Release> | Error>,
+        overrides: Partial<Config> = {},
+      ) => {
+        vi.useFakeTimers();
+        const warn = vi
+          .spyOn(console, 'warn')
+          .mockReset()
+          .mockImplementation(() => {});
+        const finalize = vi.fn(async () => {
+          const next = writes.shift()!;
+          if ('id' in next) return { data: next as Release };
+          throw next;
+        });
+        const getRelease = vi.fn(async () => {
+          const next = reads.shift()!;
+          if (next instanceof Error) throw next;
+          return { data: { ...draftRelease, ...next } };
+        });
+        const releaser = createReleaser({ finalizeRelease: finalize, getRelease });
+        const pending = finalizeRelease(
+          { ...config, input_draft: false, ...overrides },
+          releaser,
+          draftRelease,
+          true,
+        ).catch((error) => error);
+        await vi.runAllTimersAsync();
+        const result = await pending;
+        const logged = warn.mock.calls.flat().join('\n');
+        expect(logged).not.toContain('private-message');
+        expect(reads).toEqual([]);
+        expect(getRelease).toHaveBeenCalledWith({ owner: 'owner', repo: 'repo', release_id: 1 });
+        return { result, publishes: finalize.mock.calls.length, logged };
+      };
+
+      it('accepts a publication that had been applied', async () => {
+        const { result, publishes } = await attempt([lost], [{ draft: false }]);
+        expect(result).toEqual(publishedRelease);
+        expect(publishes).toBe(1);
+      });
+
+      it('waits for a delayed read before repeating the request', async () => {
+        const { result, publishes } = await attempt([lost], [{}, { draft: false }]);
+        expect(result).toEqual(publishedRelease);
+        expect(publishes).toBe(1);
+      });
+
+      it('publishes an unchanged draft exactly once more', async () => {
+        const { result, publishes } = await attempt([lost, publishedRelease], [{}, {}]);
+        expect(result).toEqual(publishedRelease);
+        expect(publishes).toBe(2);
+      });
+
+      it('stops after the second unconfirmed request', async () => {
+        const { result, publishes } = await attempt([lost, lost], [{}, {}, {}, {}]);
+        expect(result.message).toMatch(/release 1 .*still a draft.*HTTP 502/);
+        expect(result.message).not.toContain('private-message');
+        expect(publishes).toBe(2);
+      });
+
+      it('explains a rejected second request', async () => {
+        const rejected = { status: 403, message: 'Resource not accessible' };
+        const { result, publishes } = await attempt([lost, rejected], [{}, {}]);
+        expect(result.message).toMatch(/HTTP 403.*Resource not accessible/);
+        expect(publishes).toBe(2);
+      });
+
+      it.each([
+        ['tag_name', { tag_name: 'v2' }],
+        ['target_commitish', { target_commitish: 'other' }],
+        ['prerelease', { prerelease: true }],
+        ['id', { id: 2, draft: false }],
+      ])('does not publish when %s changed', async (field, change) => {
+        const { result, publishes } = await attempt([lost], [change]);
+        expect(result.message).toContain(`unconfirmed: its ${field} changed`);
+        expect(publishes).toBe(1);
+      });
+
+      it.each([
+        [404, 'it no longer exists'],
+        [403, 'its state could not be read'],
+      ])('does not publish when a read returns %i', async (status, reason) => {
+        const denied = Object.assign(new Error('private-message'), { status });
+        const { result, publishes } = await attempt([lost], [denied]);
+        expect(result.message).toContain(reason);
+        expect(result.message).not.toContain('private-message');
+        expect(publishes).toBe(1);
+      });
+
+      it('mentions a requested discussion that is missing', async () => {
+        const category = { input_discussion_category_name: 'Announcements' };
+        const missing = await attempt([lost], [{ draft: false }], category);
+        expect(missing.logged).toContain('without a linked discussion');
+        const linked = { draft: false, discussion_url: 'https://github.com/o/r/discussions/1' };
+        expect((await attempt([lost], [linked], category)).logged).not.toContain('discussion');
+      });
     });
 
     it('finds a valid tag-rule violation after malformed validation entries', async () => {
@@ -1241,7 +1346,6 @@ describe('github', () => {
           releaser,
           draftRelease,
           true,
-          1,
         ),
       ).rejects.toThrow(
         'Tag creation for v1.0.0 is blocked by repository rules. Deleted draft release 1 to avoid leaving an orphaned draft release.',

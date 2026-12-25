@@ -19,7 +19,7 @@ env:
   # Reviewed testbed revision. Update it in the PR that needs new expectations.
   TESTBED_SHA: 8679efe1d78340c34ee14485fcd0cf197465a0b8
   # Regression groups that this branch already satisfies.
-  REGRESSIONS: names states
+  REGRESSIONS: names states publish
 
 jobs:
   contracts:
