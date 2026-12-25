@@ -1,0 +1,26 @@
+src/metadata.ts
+  h_9df9c32c3f321d 61-63
+__tests__/metadata.test.ts
+  h_9df9c32c3f321d 30-32
+dist/index.js
+  h_9df9c32c3f321d 1-5,14,22,27,29,40-41,45-46,48-52,54,56,65,67
+__tests__/draft-identity.test.ts
+  h_9df9c32c3f321d 170-184,331-333
+src/github.ts
+  h_9df9c32c3f321d 98,124-129,984-990,1285
+__tests__/published-release.test.ts
+  h_9df9c32c3f321d 117,352,387-404
+.github/workflows/contracts.yml
+  h_9df9c32c3f321d 20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "aa7768cfd312cce036ed3dceff46d163ebecd766",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
