@@ -1,0 +1,20 @@
+__tests__/draft-identity.test.ts
+  h_9df9c32c3f321d 287-414
+dist/index.js
+  h_9df9c32c3f321d 27,49,53
+src/github.ts
+  h_9df9c32c3f321d 10,560,569,593,597-642,1011,1013-1014,1099-1115
+src/metadata.ts
+  h_9df9c32c3f321d 64-85
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "12684252d71a0d1cc6db754e4defecb21ccf02b8",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
