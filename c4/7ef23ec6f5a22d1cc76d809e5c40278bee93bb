@@ -1,0 +1,20 @@
+README.md
+  h_9df9c32c3f321d 296
+__tests__/diagnostics.test.ts
+  h_9df9c32c3f321d 422-459
+action.yml
+  h_9df9c32c3f321d 51
+src/github.ts
+  h_9df9c32c3f321d 666-668,723-727,729-731
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c47ef23ec6f5a22d1cc76d809e5c40278bee93bb",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
