@@ -419,4 +419,42 @@ describe('diagnostics through run()', () => {
       expect(warnings[0]).toBe("🤔 Pattern 'missing' does not match any files.");
     });
   });
+
+  describe('an existing release', () => {
+    const branch = { GITHUB_REF: 'refs/heads/main', INPUT_TAG_NAME: 'v1' };
+    const target = { INPUT_TARGET_COMMITISH: 'abc' };
+    const updating = expect.stringContaining('Updating target_commitish from "main" to "abc"');
+    const ignored = expect.stringMatching(
+      /tag v1 already exists.*GitHub ignores target_commitish/i,
+    );
+
+    it.each([
+      ['an unpublished tag', { draft: true }, { ...branch, ...target }, updating, ignored],
+      ['a published release', {}, { ...branch, ...target }, ignored, updating],
+      ['a draft for the pushed tag', { draft: true }, target, ignored, updating],
+    ])('reports a changed target for %s', async (_name, values, inputs, shown, hidden) => {
+      releases = [existing({ assets: [], ...values })];
+      const { errors, logs } = await act(inputs);
+      expect(errors).toEqual([]);
+      expect(logs).toContainEqual(shown);
+      expect(logs).not.toContainEqual(hidden);
+      expect(releases[0].target_commitish).toBe('abc');
+      // A rerun has nothing to change.
+      expect((await act(inputs)).logs.join()).not.toContain('target_commitish');
+    });
+
+    it('is reported as reused, without extra requests', async () => {
+      releases = [existing({ assets: [] })];
+      const { errors, logs } = await act();
+      expect(errors).toEqual([]);
+      expect(logs[0]).toMatch(/Release v1 \(id 7\) already exists.*updates it instead of creating/);
+      expect(logs.join()).not.toContain('target_commitish');
+      expect(trace).toEqual(['GET /repos/owner/new/releases/tags/v1']);
+    });
+
+    it('is not mentioned when a release is created', async () => {
+      const { logs } = await act(target);
+      expect(logs.join()).not.toMatch(/already exists|ignores target_commitish/);
+    });
+  });
 });

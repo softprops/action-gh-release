@@ -663,7 +663,9 @@ const releaseAttempt = async (
 
   try {
     const existingRelease = _release;
-    console.log(`Found release ${existingRelease.name} (with id=${existingRelease.id})`);
+    console.log(
+      `Release ${existingRelease.name || '(unnamed)'} (id ${existingRelease.id}) already exists ${tag ? `for tag ${tag}` : 'as a draft without a tag'}. This run updates it instead of creating a new one.`,
+    );
 
     const update = planUpdate(config, tag, config.input_body, existingRelease);
     return {
@@ -718,8 +720,15 @@ async function updateExisting(
     ? planReleaseAssets(files, existingRelease, overwrite, renames)
     : undefined;
   if (update.target_commitish !== existingRelease.target_commitish) {
+    // A published release always has its tag. Only a draft can still create one.
+    const { tag_name } = update;
+    const ownTag =
+      config.github_ref === `refs/tags/${tag_name}` &&
+      env.GITHUB_REPOSITORY?.toLowerCase() === `${owner}/${repo}`.toLowerCase();
     console.log(
-      `Updating commit from "${existingRelease.target_commitish}" to "${update.target_commitish}"`,
+      existingRelease.draft && !ownTag
+        ? `Updating target_commitish from "${existingRelease.target_commitish}" to "${update.target_commitish}". GitHub ignores it if the tag already exists.`
+        : `Tag ${tag_name} already exists and is not moved: GitHub ignores target_commitish "${update.target_commitish}" for an existing tag.`,
     );
   }
   let release: { data: Release };
