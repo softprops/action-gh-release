@@ -167,7 +167,21 @@ describe('a draft without a tag', () => {
       row({ id: 9, name: second }),
     ];
     await expect(run({ ...draft, ...(name && { name }), body: 'new' })).rejects.toThrow(message);
-    expect(trace).toEqual([list, 'GET /7', 'GET /8', 'GET /9']);
+    const reads = [list, 'GET /7', 'GET /8', 'GET /9'];
+    expect(trace).toEqual([...reads, ...reads]);
+  });
+
+  it('waits for an overlapping run to remove its duplicate', async () => {
+    releases = [row({ id: 7, name: 'nightly' }), row({ id: 9, name: 'nightly' })];
+    let listed = 0;
+    respond = (request) => {
+      if (request === list && ++listed === 2) releases = releases.filter(({ id }) => id !== 9);
+      return undefined;
+    };
+    await expect(run({ ...draft, name: 'nightly' })).resolves.toMatchObject({
+      created: false,
+      release: { id: 7 },
+    });
   });
 
   it('never crosses over to a release with a tag, or the reverse', async () => {
@@ -314,7 +328,9 @@ describe('an older release that appears only after creating', () => {
     expect(result).toMatchObject({ created: false, release: { ...older, draft: true, ...change } });
     expect(trace).toEqual(patch);
     expect(releases).toHaveLength(1);
-    expect(bodies.at(-1)).toMatchObject({ draft: true, ...change });
+    expect(bodies.at(-1)).toMatchObject(change);
+    // The draft state may have changed since it was read.
+    expect(bodies.at(-1)).not.toHaveProperty('draft');
     // Values that were not requested keep their old state or stay out of the request.
     expect(bodies.at(-1)).toMatchObject('body' in change ? {} : { body: 'old notes' });
     if (!('name' in change)) expect(bodies.at(-1)).not.toHaveProperty('name');

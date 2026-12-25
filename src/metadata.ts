@@ -6,7 +6,6 @@ type ExistingMetadata = {
   body?: string | null;
   target_commitish: string;
   prerelease: boolean;
-  draft: boolean;
 };
 
 function options(config: Config, tag: string) {
@@ -59,7 +58,9 @@ export function planUpdate(
   )
     return undefined;
 
-  return { ...fields, name, body, prerelease, target_commitish, draft: existing.draft };
+  // Leave out draft: sending the state read earlier would unpublish a release
+  // that someone published in the meantime.
+  return { ...fields, name, body, prerelease, target_commitish };
 }
 
 /**

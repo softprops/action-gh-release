@@ -114,9 +114,8 @@ const route = (method: string, url: URL, body: Buffer): [number, unknown] => {
     return [204, undefined];
   }
   if (method === 'PATCH') {
-    // A published release stays published.
+    // As on GitHub, draft: true turns a published release back into a draft.
     const update = { ...found, ...input() };
-    update.draft &&= found.draft;
     if (taken(update)) return conflict;
     Object.assign(found, update);
   }
@@ -350,6 +349,7 @@ describe('fail_on_published_release: true', () => {
     const message = await step({ ...strict, body: 'new' });
     expect(message).toContain('It was published while this run was updating it.');
     expect(mutations()).toEqual(['PATCH /7']);
+    expect(releases).toMatchObject([{ id: 7, draft: false, assets: [] }]);
   });
 
   it('leaves a release alone that only the publish request reveals', async () => {
@@ -382,6 +382,24 @@ describe('fail_on_published_release: true', () => {
     expect(await step({ ...inputs, body: 'new', overwrite_files: 'false' })).toBeUndefined();
     expect(mutations()).toEqual(['PATCH /50']);
   });
+});
+
+describe('a draft that someone publishes before the update', () => {
+  it.each<Record<string, string>>([{}, { draft: 'true' }])(
+    'stays published with %j',
+    async (inputs) => {
+      releases = [row({ draft: true })];
+      let published = false;
+      let reverted = false;
+      respond = (request) => {
+        if (published) reverted ||= releases[0].draft;
+        else if (request === 'PATCH /7') published = !(releases[0].draft = false);
+      };
+      expect(await step({ ...inputs, body: 'new' })).toBeUndefined();
+      expect([published, reverted]).toEqual([true, false]);
+      expect(releases).toMatchObject([{ id: 7, draft: false, body: 'new' }]);
+    },
+  );
 });
 
 describe('fail_on_published_release omitted or false', () => {
