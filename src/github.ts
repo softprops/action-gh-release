@@ -809,7 +809,13 @@ export const finalizeRelease = async (
       });
       if (current.draft) throw rejected;
       rejectPublished(config, current, ' Another run published it.');
-      console.log(`Release ${release.id} was already published by another run.`);
+      const unapplied = [
+        config.input_make_latest && 'make_latest',
+        current.prerelease !== release.prerelease && 'prerelease',
+      ].filter(Boolean);
+      console.warn(
+        `⚠️ Another run published release ${release.id} first.${unapplied.length ? ` The ${unapplied.join(' and ')} setting of this run may not be applied.` : ''} Publish each release from one job, or use a concurrency group.`,
+      );
       return current;
     }
     console.warn(

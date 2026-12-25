@@ -1333,6 +1333,26 @@ describe('github', () => {
         );
 
         it.each([
+          [{}, {}, undefined],
+          [{ input_make_latest: 'false' as const }, {}, 'The make_latest setting'],
+          [
+            { input_make_latest: 'true' as const },
+            { prerelease: true },
+            'The make_latest and prerelease setting',
+          ],
+        ])('names settings that may not be applied (%j)', async (overrides, read, expected) => {
+          const { result, logged } = await attempt(
+            [overlap],
+            [{ draft: false, ...read }],
+            overrides,
+          );
+          expect(result.draft).toBe(false);
+          expect(logged).toContain('Another run published release 1 first');
+          if (expected) expect(logged).toContain(expected);
+          else expect(logged).not.toContain('may not be applied');
+        });
+
+        it.each([
           ['is still a draft', [{}, {}]],
           ['changed', [{ tag_name: 'v2', draft: false }]],
         ])('reports the rejection when the release %s', async (_, reads) => {
