@@ -170,27 +170,14 @@ describe('util', () => {
         'fallback-body',
       );
     });
-    it('returns undefined when body_path is missing and body is not provided', () => {
-      assert.equal(
+    it.each([undefined, '', ' \n'])('throws when body_path is missing and body is %j', (body) => {
+      expect(() =>
         releaseBody({
-          github_ref: '',
-          github_repository: '',
-          github_token: '',
-          input_body: undefined,
-          input_body_path: '__tests__/does-not-exist.txt',
-          input_draft: false,
-          input_prerelease: false,
-          input_files: [],
-          input_overwrite_files: undefined,
-          input_preserve_order: undefined,
-          input_name: undefined,
-          input_tag_name: undefined,
-          input_target_commitish: undefined,
-          input_discussion_category_name: undefined,
-          input_generate_release_notes: false,
-          input_make_latest: undefined,
+          ...parseConfig({ INPUT_BODY_PATH: '__tests__/does-not-exist.txt' }),
+          input_body: body,
         }),
-        undefined,
+      ).toThrow(
+        '⚠️ Failed to read body_path "__tests__/does-not-exist.txt" (ENOENT). body_path is resolved from the workspace, not from working_directory.',
       );
     });
   });

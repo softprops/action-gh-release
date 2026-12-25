@@ -10,7 +10,7 @@ import {
 import { planAdoption, planCreation, planUpdate } from './metadata';
 import { planReleaseAssets, validateAssetPaths } from './assets';
 import type { ReplacementGate } from './replacement';
-import { Config, errorMessage, isTag, normalizeTagName, releaseBody } from './util';
+import { Config, errorMessage, isTag, normalizeTagName } from './util';
 
 type GitHub = InstanceType<typeof GitHub>;
 
@@ -607,7 +607,7 @@ const releaseAttempt = async (
     const existingRelease = _release;
     console.log(`Found release ${existingRelease.name} (with id=${existingRelease.id})`);
 
-    const update = planUpdate(config, tag, releaseBody(config), existingRelease);
+    const update = planUpdate(config, tag, config.input_body, existingRelease);
     return {
       release: await updateExisting(config, releaser, owner, repo, existingRelease, update, files),
       created: false,
@@ -1051,8 +1051,7 @@ async function createRelease(
   maxRetries: number,
   files: readonly string[],
 ): Promise<ReleaseResult | RetryFailure> {
-  const suppliedBody = releaseBody(config);
-  const creation = planCreation(config, tag, suppliedBody);
+  const creation = planCreation(config, tag, config.input_body);
   const {
     tag_name,
     target_commitish,
@@ -1142,7 +1141,7 @@ async function createRelease(
   // The adopted release predates this request, so it lacks the requested metadata.
   // Our duplicate is already gone: if this fails, a rerun finds only the adopted
   // release and applies the same update. Never create another release here.
-  const update = planAdoption(config, tag, suppliedBody, createdRelease.body, canonical);
+  const update = planAdoption(config, tag, config.input_body, createdRelease.body, canonical);
   try {
     return {
       release: await updateExisting(config, releaser, owner, repo, canonical, update, files),

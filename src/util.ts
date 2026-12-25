@@ -53,18 +53,23 @@ export const uploadUrl = (url: string): string => {
   return url;
 };
 
+// Read once, before the first request, so an unreadable file cannot publish empty notes.
 export const releaseBody = (config: Config): string | undefined => {
-  if (config.input_body_path) {
-    try {
-      const contents = readFileSync(config.input_body_path, 'utf8');
-      return contents;
-    } catch (err: any) {
-      console.warn(
-        `⚠️ Failed to read body_path "${config.input_body_path}" (${err?.code ?? 'ERR'}). Falling back to 'body' input.`,
+  const path = config.input_body_path;
+  if (!path) return config.input_body;
+  try {
+    return readFileSync(path, 'utf8');
+  } catch (err: any) {
+    const failure = `Failed to read body_path "${path}" (${err?.code ?? 'ERR'}).`;
+    if (!config.input_body?.trim()) {
+      throw new Error(
+        `⚠️ ${failure} body_path is resolved from the workspace, not from working_directory. Fix the path, or set body as a fallback.`,
+        { cause: err },
       );
     }
+    console.warn(`⚠️ ${failure} Falling back to 'body' input.`);
+    return config.input_body;
   }
-  return config.input_body;
 };
 
 type Env = { [key: string]: string | undefined };

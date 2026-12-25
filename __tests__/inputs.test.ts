@@ -13,9 +13,11 @@ describe('inputs through run()', () => {
   let dir: string;
   let requests: string[];
   let release: Payload;
+  let onRequest: () => void;
 
   beforeAll(async () => {
     server = createServer(async (request, response) => {
+      onRequest();
       requests.push(`${request.method} ${request.url}`);
       let text = '';
       for await (const chunk of request) text += chunk;
@@ -39,6 +41,7 @@ describe('inputs through run()', () => {
   beforeEach(() => {
     dir = mkdtempSync(join(tmpdir(), 'inputs-'));
     requests = [];
+    onRequest = () => undefined;
     // An unpublished release, so an ordinary run ends by publishing it.
     release = {
       id: 7,
@@ -173,5 +176,51 @@ describe('inputs through run()', () => {
   ])('releases %s', async (_name, inputs) => {
     release.assets = [{ id: 1, name: 'README.md', size: 1 }];
     await expectReleased(inputs, { draft: false });
+  });
+
+  it.each<[string, string, string, Record<string, string>]>([
+    ['is missing', 'missing.md', 'ENOENT', {}],
+    ['is a directory', '.', 'EISDIR', {}],
+    ['is missing and body is blank', 'missing.md', 'ENOENT', { INPUT_BODY: ' \n' }],
+    [
+      'is missing with generated notes',
+      'missing.md',
+      'ENOENT',
+      { INPUT_GENERATE_RELEASE_NOTES: 'true' },
+    ],
+  ])('fails when body_path %s', async (_name, file, code, inputs) => {
+    const path = join(dir, file);
+    await expectRejected(
+      { INPUT_BODY_PATH: path, ...inputs },
+      `body_path "${path}" (${code})`,
+      'resolved from the workspace, not from working_directory',
+    );
+  });
+
+  it('does not look for body_path in working_directory', async () => {
+    writeFileSync(join(dir, 'only-here.md'), 'notes');
+    await expectRejected(
+      { INPUT_BODY_PATH: 'only-here.md', INPUT_WORKING_DIRECTORY: dir },
+      'body_path "only-here.md" (ENOENT)',
+    );
+  });
+
+  it('falls back to body with a warning when body_path is missing', async () => {
+    const { warnings } = await expectReleased(
+      { INPUT_BODY_PATH: join(dir, 'missing.md'), INPUT_BODY: 'fallback' },
+      { draft: false, body: 'fallback' },
+    );
+    expect(warnings).toEqual([expect.stringContaining("(ENOENT). Falling back to 'body' input.")]);
+  });
+
+  it('publishes the notes that body_path held before the first request', async () => {
+    const path = join(dir, 'notes.md');
+    writeFileSync(path, 'original');
+    onRequest = () => rmSync(path, { force: true });
+    const { warnings } = await expectReleased(
+      { INPUT_BODY_PATH: path, INPUT_BODY: 'unused' },
+      { draft: false, body: 'original' },
+    );
+    expect(warnings).toEqual([]);
   });
 });

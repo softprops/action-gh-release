@@ -10,7 +10,7 @@ import {
   validateAssetPaths,
   verifyReleaseAsset,
 } from './assets';
-import { errorMessage, isTag, parseConfig, paths, uploadUrl } from './util';
+import { errorMessage, isTag, parseConfig, paths, releaseBody, uploadUrl } from './util';
 import { requestBudget, uploadQueue } from './upload-queue';
 import { ReplacementGate, replacementLimit } from './replacement';
 import { checkDigest } from './upload-transport';
@@ -40,6 +40,7 @@ export async function run(): Promise<void> {
         console.warn(`🤔 Pattern '${pattern}' does not match any files.`);
       }
     });
+    config.input_body = releaseBody(config);
 
     const releaser = new GitHubReleaser(getOctokit(config.github_token), admission);
     const budget =
