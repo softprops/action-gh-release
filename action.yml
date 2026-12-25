@@ -37,8 +37,8 @@ inputs:
   fail_on_unmatched_files:
     description: "Fails if `files` is empty or any of its globs match nothing. Defaults to false. Must be true or false."
     required: false
-  fail_on_existing_release:
-    description: "Fails before changing or uploading anything if the tag already has a published release or prerelease. An existing draft is still reused, and a git tag without a release is not a failure. No effect on a draft without a tag. This is a check, not a lock: use a concurrency group for runs that can overlap. Defaults to false, which updates the existing release. Must be true or false."
+  fail_on_published_release:
+    description: "Fails before changing or uploading anything if the tag already has a published release, including a published prerelease. An existing draft is still reused, and a git tag without a release is not a failure. No effect on a draft without a tag. This is a check, not a lock: use a concurrency group for runs that can overlap. Defaults to false, which updates the existing release. Must be true or false."
     required: false
   repository:
     description: "Repository to make releases against, in <owner>/<repo> format. URLs and bare names are rejected. If the repository was renamed, the action warns and uses its current name."

@@ -29,7 +29,7 @@
     - [4. Publish to another repository](#4-publish-to-another-repository)
   - [🚥 Limit releases to pushes to tags](#-limit-releases-to-pushes-to-tags)
   - [⬆️ Uploading release assets](#️-uploading-release-assets)
-  - [Fail if the release already exists](#fail-if-the-release-already-exists)
+  - [Protect a published release](#protect-a-published-release)
   - [📝 External release notes](#-external-release-notes)
   - [Rolling releases](#rolling-releases)
   - [💅 Customizing](#-customizing)
@@ -250,10 +250,10 @@ List file names or globs in `files`, one per line after a `|`. They are relative
 - **Lists from another step:** commas also separate patterns. For a JSON array, use `files: ${{ join(fromJSON(steps.build.outputs.paths), ',') }}`. In an expression, `'\n'` is not a line break. Paths that contain a comma do not work.
 - **Windows:** both `\` and `/` path separators are accepted. A backslash is always a separator there, so it cannot escape a character; on Linux and macOS it can. To match a literal `[`, `*` or `?`, put it in brackets: `[[]1].zip` matches `[1].zip` on every platform.
 
-### Fail if the release already exists
+### Protect a published release
 
 By default the action updates a release that already exists for the tag. To protect a
-published release, for example when a version was not bumped, set `fail_on_existing_release`.
+published release, for example when a version was not bumped, set `fail_on_published_release`.
 **This needs v3.2.0 or later.** Earlier versions only warn about an unexpected input and still
 update the release.
 
@@ -262,20 +262,20 @@ update the release.
   uses: softprops/action-gh-release@v3
   with:
     files: dist/*
-    fail_on_existing_release: true
+    fail_on_published_release: true
 ```
 
-- If the tag already has a published release or prerelease, the step fails before it changes
-  or uploads anything. The error names the release. Use a new tag, or remove the input to
-  update that release.
-- An existing draft for the tag is still reused. You can rerun a job that failed before
-  publishing, or prepare a draft with `draft: true` and publish it in a later step.
+- If the tag already has a published release, the step fails before it changes or uploads
+  anything. **Published prereleases count too.** The error names the release. Use a new tag,
+  or remove the input to update that release.
+- Drafts do not count. An existing draft for the tag is reused, so you can rerun a job that
+  failed before publishing, or prepare a draft with `draft: true` and publish it in a later step.
 - A git tag without a release is not a failure.
 - After the release is published, every other step, matrix job or rerun that sets this input
   for the same tag fails.
 - A draft without a tag is not checked, because it never matches a published release.
 
-This is a check, not a lock. If a published release appears only after this run created its
+**This is a check, not a lock.** If a published release appears only after this run created its
 own draft, the action deletes that duplicate draft and fails. If the draft was not deleted,
 the error names it. Runs that overlap can still change the same release, so they still need
 the `concurrency` group from workflow 2.
@@ -362,7 +362,7 @@ The following are optional as `step.with` keys
 | `name`                     | String  | Name of the release. defaults to tag name                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `tag_name`                 | String  | Tag for the release. Defaults to the tag that triggered the workflow. Set it for any other trigger, such as a branch push, a schedule or `workflow_dispatch`. The tag does not have to exist: GitHub creates it when the release is published. `refs/tags/<name>` values are normalized to `<name>`.                                                                                                                                                                                                                                                                                                                                                |
 | `fail_on_unmatched_files`  | Boolean | Indicator of whether to fail if `files` is empty or any of its globs match nothing. Defaults to false                                                                                                                                                                                                                                                                                                                                                                        |
-| `fail_on_existing_release` | Boolean | Fail before changing or uploading anything if the tag already has a published release or prerelease. An existing draft is still reused. Defaults to false, which updates the existing release. Needs v3.2.0 or later. See [Fail if the release already exists](#fail-if-the-release-already-exists) |
+| `fail_on_published_release` | Boolean | Fail before changing or uploading anything if the tag already has a published release, including a published prerelease. An existing draft is still reused. This is not a lock for overlapping runs. Defaults to false, which updates the existing release. Needs v3.2.0 or later. See [Protect a published release](#protect-a-published-release) |
 | `repository`               | String  | Name of a target repository in `<owner>/<repo>` format. Defaults to GITHUB_REPOSITORY env variable. If the repository was renamed, the action warns and uses its current name                                                                                                                                                                                                                                                                                                                                              |
 | `target_commitish`         | String  | Commitish value that determines where the Git tag is created from. Can be any branch or commit SHA. Defaults to repository default branch. GitHub ignores it if the tag already exists. When creating a new tag for an older commit, `github.token` may not have permission to create the ref; use a PAT or another token with sufficient contents permissions if you hit `403 Resource not accessible by integration`.                                                                 |
 | `token`                    | String  | Authorized GitHub token or PAT. Defaults to `${{ github.token }}` when omitted. Pass a PAT here: a `GITHUB_TOKEN` environment variable is ignored unless this input is `""`. A composite action that wraps this one should omit the input or pass `${{ inputs.token \|\| github.token }}`.                                                                                                                                                  |
