@@ -799,7 +799,19 @@ export const finalizeRelease = async (
     if (isTagCreationBlockedError(error) && releaseWasCreated) {
       return rejectBlockedTag(releaser, owner, repo, release);
     }
-    if (!isAmbiguousWrite(error)) throw publicationRejected(owner, repo, release, error);
+    if (!isAmbiguousWrite(error)) {
+      const rejected = publicationRejected(owner, repo, release, error);
+      if (getErrorStatus(error) !== 422 || isTagCreationBlockedError(error)) throw rejected;
+      // GitHub rejects a request that overlaps another run publishing this draft.
+      // Accept that result, but never send the request again.
+      const current = await observePublication(config, releaser, params, release).catch(() => {
+        throw rejected;
+      });
+      if (current.draft) throw rejected;
+      rejectPublished(config, current, ' Another run published it.');
+      console.log(`Release ${release.id} was already published by another run.`);
+      return current;
+    }
     console.warn(
       `⚠️ No confirmation that release ${release.id} was published (${writeOutcome(error)}). Checking its state...`,
     );

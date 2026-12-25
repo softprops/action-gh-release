@@ -1320,6 +1320,28 @@ describe('github', () => {
         expect(publishes).toBe(2);
       });
 
+      describe('a request that overlaps another run', () => {
+        const overlap = { status: 422, message: 'Published releases must have a valid tag' };
+
+        it.each([[[{ draft: false }]], [[{}, { draft: false }]]])(
+          'accepts the published release without repeating the request (%j)',
+          async (reads) => {
+            const { result, publishes } = await attempt([overlap], reads);
+            expect(result).toEqual(publishedRelease);
+            expect(publishes).toBe(1);
+          },
+        );
+
+        it.each([
+          ['is still a draft', [{}, {}]],
+          ['changed', [{ tag_name: 'v2', draft: false }]],
+        ])('reports the rejection when the release %s', async (_, reads) => {
+          const { result, publishes } = await attempt([overlap], reads);
+          expect(result.message).toMatch(/HTTP 422.*must have a valid tag/);
+          expect(publishes).toBe(1);
+        });
+      });
+
       it('explains a rejected second request', async () => {
         const rejected = { status: 403, message: 'Resource not accessible' };
         const { result, publishes } = await attempt([lost, rejected], [{}, {}, {}, {}]);
