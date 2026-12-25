@@ -1,0 +1,22 @@
+.github/workflows/contracts.yml
+  h_9df9c32c3f321d 20
+__tests__/diagnostics.test.ts
+  h_9df9c32c3f321d 352,412-414,416
+dist/index.js
+  h_9df9c32c3f321d 54,65
+src/github.ts
+  h_9df9c32c3f321d 152-157
+src/util.ts
+  h_9df9c32c3f321d 271
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "7711ddb5c68777961b8101160cbf627ff0d42413",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
