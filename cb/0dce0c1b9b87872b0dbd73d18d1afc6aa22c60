@@ -1,0 +1,20 @@
+dist/index.js
+  h_9df9c32c3f321d 1-5,7,10,13-14,16,18,22,27,29,40-41,45-46,48-52,54,56,65,67
+__tests__/github.test.ts
+  h_9df9c32c3f321d 1323-1344
+src/github.ts
+  h_9df9c32c3f321d 802-814
+.github/workflows/contracts.yml
+  h_9df9c32c3f321d 20
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cb0dce0c1b9b87872b0dbd73d18d1afc6aa22c60",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
