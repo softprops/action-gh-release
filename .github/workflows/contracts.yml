@@ -17,7 +17,7 @@ permissions:
 
 env:
   # Reviewed testbed revision. Update it in the PR that needs new expectations.
-  TESTBED_SHA: 091c54c8b9574e0148c08d5c0f07088564faa449
+  TESTBED_SHA: 1f05667e82b91c9b9620329e60f181ed9fb03c26
 
 jobs:
   contracts:
