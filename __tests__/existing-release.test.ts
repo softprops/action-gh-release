@@ -399,7 +399,7 @@ describe('fail_on_existing_release omitted or false', () => {
     [releases, late, nextId] = [[], [row({})], 50];
     expect(await step({ ...inputs, body: 'new' })).toBeUndefined();
     const found = [lookup, list, 'GET /50', 'GET /7'];
-    const adopt = [lookup, list, list, list, 'POST /', ...found, 'DELETE /50', 'PATCH /7'];
+    const adopt = [lookup, list, 'POST /', ...found, 'DELETE /50', 'PATCH /7'];
     expect(trace).toEqual([...adopt, 'POST /7/assets', uploaded]);
   });
 

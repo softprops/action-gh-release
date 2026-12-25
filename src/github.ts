@@ -642,7 +642,9 @@ const releaseAttempt = async (
   }
   let _release: Release | undefined;
   try {
-    _release = await findTagFromReleases(releaser, owner, repo, tag, maxRetries, config.input_name);
+    // One listing is enough: a new draft is listed as soon as its create request
+    // returns, and a release found only after creating still gets every input.
+    _release = await findTagFromReleases(releaser, owner, repo, tag, 1, config.input_name);
   } catch (error) {
     const notFound =
       getErrorStatus(error) === 404 ? '404' : isRepositoryNotFound(error) && 'NOT_FOUND';

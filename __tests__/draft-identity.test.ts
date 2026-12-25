@@ -385,7 +385,7 @@ describe('an older release that appears only after creating', () => {
       late = [row(older)];
       respond = (request) => (request === 'PATCH /7' ? status : undefined);
       await expect(run(inputs, [], 2)).rejects.toMatchObject({ status });
-      expect(trace).toEqual([lookup, list, ...patch.slice(1)]);
+      expect(trace).toEqual(patch);
       expect(releases).toMatchObject([older]);
 
       late = [];
