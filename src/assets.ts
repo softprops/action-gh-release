@@ -319,19 +319,19 @@ export const listReleaseAssets = async (
   const [owner, repo] = config.github_repository.split('/');
   const params = { owner, repo, release_id: release.id };
   missingReceipts(release.assets, receipts, digests);
-  const assets = await readWithBackoff(
-    () => releaser.listReleaseAssets(params),
-    maxRetries,
-    'Listing release assets',
-  );
-  if (!missingReceipts(assets, receipts, digests).size) return assets;
-  await sleep(1000);
-  const refreshed = await releaser.listReleaseAssets(params);
-  const missing = missingReceipts(refreshed, receipts, digests);
-  if (missing.size) {
-    throw new Error(
-      `Release ${release.id} is missing uploaded asset IDs ${[...missing].join(', ')} after refresh. Verify the inventory before rerunning.`,
+  for (let refreshed = false; ; refreshed = true) {
+    const assets = await readWithBackoff(
+      () => releaser.listReleaseAssets(params),
+      maxRetries,
+      'Listing release assets',
     );
+    const missing = missingReceipts(assets, receipts, digests);
+    if (!missing.size) return assets;
+    if (refreshed) {
+      throw new Error(
+        `Release ${release.id} is missing uploaded asset IDs ${[...missing].join(', ')} after refresh. Verify the inventory before rerunning.`,
+      );
+    }
+    await sleep(1000);
   }
-  return refreshed;
 };

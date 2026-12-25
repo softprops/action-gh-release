@@ -433,6 +433,26 @@ describe('github', () => {
       expect(JSON.stringify(error)).not.toContain('private-');
     });
 
+    it.each([
+      [503, 3],
+      [403, 2],
+    ])('bounds the refresh for a missing asset after HTTP %i', async (status, calls) => {
+      vi.useFakeTimers();
+      const assets = [{ id: 7, name: 'action.zip' }];
+      const list = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce({ status });
+      const releaser = createReleaser({ listReleaseAssets: list.mockResolvedValue(assets) });
+      const result = Promise.allSettled([
+        listReleaseAssets(config, releaser, releaseToInspect, uploadedAssetIds, digests),
+      ]);
+      await vi.runAllTimersAsync();
+      expect(await result).toEqual([
+        status === 503
+          ? { status: 'fulfilled', value: assets }
+          : { status: 'rejected', reason: { status } },
+      ]);
+      expect(list).toHaveBeenCalledTimes(calls);
+    });
+
     it('does not call the API with a zero attempt budget', async () => {
       const releaser = createReleaser({});
       await expect(

@@ -269,7 +269,8 @@ export class GitHubReleaser implements Releaser {
     };
   }> {
     try {
-      return await this.github.rest.repos.generateReleaseNotes(params);
+      // This POST only returns text; GitHub does not save the generated notes.
+      return await readWithBackoff(() => this.github.rest.repos.generateReleaseNotes(params));
     } catch (error) {
       throw new ReleaseNotesError(params.tag_name, error);
     }
@@ -370,14 +371,19 @@ export class GitHubReleaser implements Releaser {
         if (cursor !== null || ![404, 405, 501].includes(getErrorStatus(error) ?? 0)) {
           throw error;
         }
-        for await (const listed of this.github.paginate.iterator<Release>(
-          this.github.rest.repos.listReleases.endpoint.merge({ owner, repo, per_page: 100 }),
-        )) {
+        // A failed next() keeps its page URL, so a retry never repeats a yielded page.
+        const pages = this.github.paginate
+          .iterator<Release>(
+            this.github.rest.repos.listReleases.endpoint.merge({ owner, repo, per_page: 100 }),
+          )
+          [Symbol.asyncIterator]();
+        while (true) {
+          const next = await readWithBackoff(() => pages.next());
+          if (next.done) return;
           // Without a tag there is no direct lookup to identify the server.
-          if (this.renamesAssets === undefined) this.observeServer(listed.headers);
-          yield listed;
+          if (this.renamesAssets === undefined) this.observeServer(next.value.headers);
+          yield next.value;
         }
-        return;
       }
 
       if (!page.repository) {
