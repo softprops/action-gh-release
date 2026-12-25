@@ -1,3 +1,21 @@
+## 3.1.1
+
+This patch fixes regressions in 3.1.0. Reruns work again for files that GitHub renames, such as `pkg_1.0~rc1.deb`, `app (1).zip` or accented names, and an unclear response to the final publish request no longer fails a finished release.
+
+- Replace assets that GitHub renamed on upload, instead of failing with "Ambiguous release asset". A label alone still never authorizes a deletion (#923).
+- Fail before changing a release when two different files would get the same name on GitHub, for example `app~1.zip` and `app.1.zip`, or names that differ only in case. This includes a file already on the release, which `overwrite_files: false` could skip over. Servers that keep filenames, such as Gitea, compare exact names (#923, #932).
+- After a server error or lost response while publishing, check the release and continue if it is published, or publish the unchanged draft once more. Show GitHub's reason when it rejects the request (#925, #932).
+- Keep verified uploads when the optional label update fails or is rate limited (#926).
+- Accept `true` and `false` in any letter case, so `draft: 'True'` keeps a draft (#928).
+- Warn when a draft without a tag updates a draft with a different name (#929).
+- Correct the documentation for the `tag_name` default, glob escaping on Windows and `token` (#927).
+
+**Check your inputs.** Other boolean values, such as `yes` or `1`, still count as `false`, but now log a warning that names the effect. `overwrite_files: 'no'` keeps existing assets. v3.2.0 will reject these values. `overwrite_files: 'TRUE'` now replaces assets; before, it silently skipped them.
+
+**File patterns.** With the updated glob library (#922), a range with a zero-padded step, such as `file{1..10..02}.zip`, no longer pads its results: it matches `file1.zip`, not `file01.zip`, as in Bash. Pad an endpoint to keep the old names: `file{01..10..2}.zip`.
+
+**Known limitation.** Since 3.1.0, replacing or labeling assets fails if `repository` still names a repository by its former name. Nothing is deleted. Use the current name.
+
 ## 3.1.0
 
 This release adds three outputs for downstream steps, bounds upload resource use and checks the provider's asset inventory before publishing a draft. It keeps the Node 24 runtime and existing input defaults.
