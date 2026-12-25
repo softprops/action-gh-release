@@ -291,8 +291,9 @@ that would share a stored name, such as `app~1.zip` and `app.1.zip`, or two name
 written entirely in Chinese with the same extension, fail before the release is
 created or edited. Servers that keep filenames, such as Gitea, compare exact names.
 
-A rerun finds the renamed asset by its stored name and replaces it, unless its
-label names a different file. An exact asset filename takes precedence over
+A rerun finds the renamed asset by its stored name and replaces it, or keeps it with
+`overwrite_files: false`. If that name belongs to a different file, the step fails
+instead of replacing or skipping it. An exact asset filename takes precedence over
 unrelated display labels. A label alone is not permission to delete. Resolve
 ambiguous names manually; an upload conflict never authorizes deleting another asset.
 

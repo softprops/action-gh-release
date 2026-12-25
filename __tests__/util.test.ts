@@ -239,10 +239,13 @@ describe('util', () => {
     });
 
     it('bounds and escapes an unrecognized value', () => {
-      const { warnings } = parse('draft', `x\n::error::${'y'.repeat(500)}`);
+      const { warnings } = parse('draft', `x\n::error::y`);
       expect(warnings).toHaveLength(1);
       expect(warnings[0].trimEnd()).not.toContain('\n');
-      expect(warnings[0].length).toBeLessThan(350);
+      const long = parse('draft', 'secret'.repeat(50)).warnings;
+      expect(long).toHaveLength(1);
+      expect(long[0]).toContain('Input draft is 300 characters long');
+      expect(long[0]).not.toContain('secret');
     });
 
     it('warns about an unsupported make_latest value but still ignores it', () => {

@@ -1228,6 +1228,7 @@ describe('github', () => {
           .mockImplementation(() => {});
         const finalize = vi.fn(async () => {
           const next = writes.shift()!;
+          if ('data' in next) return next as { data: Release };
           if ('id' in next) return { data: next as Release };
           throw next;
         });
@@ -1277,9 +1278,26 @@ describe('github', () => {
         expect(publishes).toBe(2);
       });
 
+      it.each([
+        ['a truncated body', '{"id":1,'],
+        ['no body', undefined],
+        ['a release that is still a draft', draftRelease],
+      ])('checks the release after a response with %s', async (_, data) => {
+        const { result, publishes } = await attempt([{ id: 0, data }], [{ draft: false }]);
+        expect(result).toEqual(publishedRelease);
+        expect(publishes).toBe(1);
+      });
+
+      it('accepts a late first commit when the second request is rejected', async () => {
+        const rejected = { status: 422, message: 'Validation Failed' };
+        const { result, publishes } = await attempt([lost, rejected], [{}, {}, { draft: false }]);
+        expect(result).toEqual(publishedRelease);
+        expect(publishes).toBe(2);
+      });
+
       it('explains a rejected second request', async () => {
         const rejected = { status: 403, message: 'Resource not accessible' };
-        const { result, publishes } = await attempt([lost, rejected], [{}, {}]);
+        const { result, publishes } = await attempt([lost, rejected], [{}, {}, {}, {}]);
         expect(result.message).toMatch(/HTTP 403.*Resource not accessible/);
         expect(publishes).toBe(2);
       });

@@ -649,6 +649,9 @@ export const finalizeRelease = async (
       make_latest: config.input_make_latest,
       discussion_category_name: config.input_discussion_category_name,
     });
+    // A connection lost inside the body can still resolve, without a release.
+    if (data?.id !== release.id || data.draft !== false)
+      throw new Error('The response did not confirm the published release');
     return data;
   };
 
@@ -673,9 +676,10 @@ export const finalizeRelease = async (
   try {
     return await publish();
   } catch (error) {
-    if (!isAmbiguousWrite(error)) throw publicationRejected(release, error);
+    // The first request may have been applied late, even if this one was rejected.
     current = await observePublication(config, releaser, params, release);
     if (!current.draft) return current;
+    if (!isAmbiguousWrite(error)) throw publicationRejected(release, error);
     throw new Error(
       `Could not publish release ${release.id} for tag ${release.tag_name}; it is still a draft with its assets uploaded. Rerun this step or publish it from the releases page. Last response: ${writeOutcome(error)}.`,
       { cause: error },

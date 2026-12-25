@@ -134,8 +134,10 @@ const parseBoolean = (env: Env, name: keyof typeof falseEffects): boolean | unde
 };
 
 const warnUnrecognized = (name: string, raw: string, expected: string, effect: string) => {
+  // Never print part of a long value: the runner masks only complete secrets.
+  const value = raw.length > 100 ? `${raw.length} characters long` : JSON.stringify(raw);
   warning(
-    `Input ${name} is ${JSON.stringify(raw.slice(0, 100))}, not ${expected}. It is ${effect} v3.2.0 will reject this value.`,
+    `Input ${name} is ${value}, not ${expected}. It is ${effect} v3.2.0 will reject this value.`,
   );
 };
 
