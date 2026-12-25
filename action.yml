@@ -35,7 +35,7 @@ inputs:
     required: false
     default: 'true'
   fail_on_unmatched_files:
-    description: "Fails if any of the `files` globs match nothing. Defaults to false. Must be true or false."
+    description: "Fails if `files` is empty or any of its globs match nothing. Defaults to false. Must be true or false."
     required: false
   repository:
     description: "Repository to make releases against, in <owner>/<repo> format. URLs and bare names are rejected."

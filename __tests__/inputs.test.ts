@@ -145,4 +145,33 @@ describe('inputs through run()', () => {
     await expectReleased({ INPUT_REPOSITORY: 'other/.github' }, { draft: false });
     for (const request of requests) expect(request).toContain(' /repos/other/.github/releases/');
   });
+
+  it.each<[string, Record<string, string>]>([
+    ['omitted', {}],
+    ['empty', { INPUT_FILES: '' }],
+    ['only separators', { INPUT_FILES: ' \n,\r\n , ' }],
+  ])('fails strict matching when files is %s', async (_name, inputs) => {
+    await expectRejected(
+      { INPUT_FAIL_ON_UNMATCHED_FILES: 'true', ...inputs },
+      'files has no patterns',
+      'may be empty',
+      'remove fail_on_unmatched_files',
+    );
+  });
+
+  it.each<[string, Record<string, string>]>([
+    ['without files or the flag', {}],
+    ['without files and the flag off', { INPUT_FAIL_ON_UNMATCHED_FILES: 'false', INPUT_FILES: '' }],
+    [
+      'with a matching file that is already attached',
+      {
+        INPUT_FAIL_ON_UNMATCHED_FILES: 'true',
+        INPUT_FILES: 'README.md',
+        INPUT_OVERWRITE_FILES: 'false',
+      },
+    ],
+  ])('releases %s', async (_name, inputs) => {
+    release.assets = [{ id: 1, name: 'README.md', size: 1 }];
+    await expectReleased(inputs, { draft: false });
+  });
 });

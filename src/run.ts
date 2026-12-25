@@ -22,6 +22,12 @@ export async function run(): Promise<void> {
     if (!config.input_tag_name && !isTag(config.github_ref) && !config.input_draft) {
       throw new Error(`⚠️ GitHub Releases requires a tag`);
     }
+    // The runner passes the same empty value for an omitted input and an empty expression.
+    if (config.input_fail_on_unmatched_files && !config.input_files?.length) {
+      throw new Error(
+        '⚠️ fail_on_unmatched_files is true, but files has no patterns. If files uses a variable or expression, it may be empty. For a release without files, remove fail_on_unmatched_files.',
+      );
+    }
     const sizes = new Map<string, number>();
     const unmatched: string[] = [];
     const files = config.input_files?.length
