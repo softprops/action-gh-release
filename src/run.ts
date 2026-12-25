@@ -40,7 +40,7 @@ export async function run(): Promise<void> {
       ? paths(config.input_files, config.input_working_directory, sizes)
       : [];
     if (config.input_files?.length) {
-      validateAssetPaths(files);
+      validateAssetPaths(files, false);
       if (files.length === 0) {
         if (config.input_fail_on_unmatched_files) {
           throw new Error(`⚠️ ${config.input_files} does not include a valid file.`);
@@ -55,7 +55,12 @@ export async function run(): Promise<void> {
     const uploaded = new Map<number, Pick<RemoteAsset, 'name' | 'size'>>();
     const digests = new Map<number, string>();
     if (files.length) {
-      const targets = planReleaseAssets(files, rel, config.input_overwrite_files !== false);
+      const targets = planReleaseAssets(
+        files,
+        rel,
+        config.input_overwrite_files !== false,
+        releaser.renamesAssets,
+      );
       if (config.input_overwrite_files !== false)
         admission.authorize(
           config.github_repository,

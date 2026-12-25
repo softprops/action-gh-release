@@ -699,8 +699,6 @@ describe('run', () => {
   it.each([
     ['bar.txt', 'bar.txt', true],
     ['bar.txt', 'bar.txt', false],
-    ['release notes.txt', 'release.notes.txt', false],
-    ['.config', 'default.config', true],
   ] as const)(
     'rejects local collisions between %s and %s before release mutation (ordered: %s)',
     async (first, second, ordered) => {

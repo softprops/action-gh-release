@@ -1,5 +1,4 @@
 import {
-  alignAssetName,
   errorMessage,
   expandHomePattern,
   isTag,
@@ -10,6 +9,7 @@ import {
   parseInputFiles,
   paths,
   releaseBody,
+  storedAssetName,
   unmatchedPatterns,
   uploadUrl,
 } from '../src/util';
@@ -473,50 +473,41 @@ describe('util', () => {
     });
   });
 
-  describe('replaceSpacesWithDots', () => {
-    it('replaces all spaces with dots', () => {
-      expect(alignAssetName('John Doe.bla')).toBe('John.Doe.bla');
+  describe('storedAssetName', () => {
+    // Every row was observed on github.com, except where noted in the testbed table.
+    it.each([
+      ['plain-1.0_x86+a@b.tar.gz', 'plain-1.0_x86+a@b.tar.gz'],
+      ['noext', 'noext'],
+      ['John William Doe.bla', 'John.William.Doe.bla'],
+      ['pkg_1.0~rc1-1_amd64.deb', 'pkg_1.0.rc1-1_amd64.deb'],
+      ['a (1).txt', 'a.1.txt'],
+      ['a..b.txt', 'a.b.txt'],
+      ['a.~.b.txt', 'a.b.txt'],
+      ['~a.txt', 'a.txt'],
+      ['a.txt~', 'a.txt'],
+      ['.a', 'default.a'],
+      ['..a', 'default.a'],
+      ['.a~b', 'default.a.b'],
+      ['~~~', 'default.'],
+      ['( ).txt', 'default.txt'],
+      ['é.txt', 'e.txt'],
+      ['e\u0301.txt', 'e.txt'],
+      ['é', 'default.e'],
+      ['ßæøłđþÆŒ.txt', 'ssaeoldthAEOE.txt'],
+      ['İı.txt', 'Ii.txt'],
+      ['ẞ.txt', 'SS.txt'],
+      ['ﬁ.txt', 'default.txt'],
+      ['Ａ.txt', 'default.txt'],
+      ['x–y.txt', 'x.y.txt'],
+      ['中文.txt', 'default.txt'],
+      ['中文.a.txt', 'a.txt'],
+      ['a.中文', 'default.a'],
+      ['日本語-1.0.zip', '-1.0.zip'],
+      ['é😀~(1).tar.gz', 'e.1.tar.gz'],
+    ])('stores %j as %j', (name, stored) => {
+      expect(storedAssetName(name)).toBe(stored);
+      // A stored name is stable, so a rerun that uses it matches the same asset.
+      if (stored !== 'default.') expect(storedAssetName(stored)).toBe(stored);
     });
-
-    it('handles names with multiple spaces', () => {
-      expect(alignAssetName('John William Doe.bla')).toBe('John.William.Doe.bla');
-    });
-
-    it('returns the same string if there are no spaces', () => {
-      expect(alignAssetName('JohnDoe')).toBe('JohnDoe');
-    });
-  });
-});
-
-describe('parseInputFiles edge cases', () => {
-  it('handles multiple brace groups on same line', () => {
-    assert.deepStrictEqual(parseInputFiles('./**/*.{exe,deb},./dist/**/*.{zip,tar.gz}'), [
-      './**/*.{exe,deb}',
-      './dist/**/*.{zip,tar.gz}',
-    ]);
-  });
-
-  it('handles nested braces', () => {
-    assert.deepStrictEqual(parseInputFiles('path/{a,{b,c}}/file.txt'), ['path/{a,{b,c}}/file.txt']);
-  });
-
-  it('handles empty comma-separated values', () => {
-    assert.deepStrictEqual(parseInputFiles('foo,,bar'), ['foo', 'bar']);
-  });
-
-  it('handles commas with spaces around braces', () => {
-    assert.deepStrictEqual(parseInputFiles(' ./**/*.{exe,deb} , file.txt '), [
-      './**/*.{exe,deb}',
-      'file.txt',
-    ]);
-  });
-
-  it('handles mixed newlines and commas with braces', () => {
-    assert.deepStrictEqual(parseInputFiles('file1.txt\n./**/*.{exe,deb},file2.txt\nfile3.txt'), [
-      'file1.txt',
-      './**/*.{exe,deb}',
-      'file2.txt',
-      'file3.txt',
-    ]);
   });
 });

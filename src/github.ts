@@ -8,7 +8,7 @@ import {
   hasValidationErrorCode,
 } from './api-errors';
 import { planCreation, planUpdate } from './metadata';
-import { planReleaseAssets } from './assets';
+import { planReleaseAssets, validateAssetPaths } from './assets';
 import type { ReplacementGate } from './replacement';
 import { Config, errorMessage, isTag, normalizeTagName, releaseBody } from './util';
 
@@ -148,6 +148,9 @@ const releaseCreation404Message = (
 export type AssetMatcher = (asset: RemoteAsset) => boolean;
 
 export interface Releaser {
+  // Known after the first lookup. False for servers that keep uploaded filenames.
+  readonly renamesAssets?: boolean;
+
   getRelease(params: {
     owner: string;
     repo: string;
@@ -221,6 +224,7 @@ function limitedBody(input: string): string {
 
 export class GitHubReleaser implements Releaser {
   github: GitHub;
+  renamesAssets?: boolean;
   constructor(
     github: GitHub,
     private readonly admission?: ReplacementGate,
@@ -236,12 +240,24 @@ export class GitHubReleaser implements Releaser {
     return readWithBackoff(() => this.github.rest.repos.getRelease(params));
   }
 
-  getReleaseByTag(params: {
+  async getReleaseByTag(params: {
     owner: string;
     repo: string;
     tag: string;
   }): Promise<{ data: Release }> {
-    return readWithBackoff(() => this.github.rest.repos.getReleaseByTag(params));
+    // GitHub identifies every response. Compatible servers such as Gitea do not.
+    const observe = (headers: unknown) => {
+      const seen = asRecord(headers);
+      if (seen) this.renamesAssets = seen['x-github-request-id'] !== undefined;
+    };
+    try {
+      const response = await readWithBackoff(() => this.github.rest.repos.getReleaseByTag(params));
+      observe(response.headers);
+      return response;
+    } catch (error) {
+      observe(asRecord(asRecord(error)?.response)?.headers);
+      throw error;
+    }
   }
 
   async getReleaseNotes(params: ReleaseNotesParams): Promise<{
@@ -526,6 +542,9 @@ const releaseAttempt = async (
     throw error;
   }
 
+  // Reject names the provider cannot tell apart before creating or editing anything.
+  validateAssetPaths(files, releaser.renamesAssets !== false);
+
   if (_release === undefined) {
     return createRelease(tag, config, releaser, owner, repo, maxRetries);
   }
@@ -542,7 +561,10 @@ const releaseAttempt = async (
 
     // Avoid applying unrelated metadata edits when the asset plan is already invalid.
     const overwrite = config.input_overwrite_files !== false;
-    const planned = files.length ? planReleaseAssets(files, existingRelease, overwrite) : undefined;
+    const renames = releaser.renamesAssets;
+    const planned = files.length
+      ? planReleaseAssets(files, existingRelease, overwrite, renames)
+      : undefined;
     if (update.target_commitish !== existingRelease.target_commitish) {
       console.log(
         `Updating commit from "${existingRelease.target_commitish}" to "${update.target_commitish}"`,
@@ -555,7 +577,7 @@ const releaseAttempt = async (
     if (planned) {
       if (release.data.id !== existingRelease.id)
         throw new Error('Release ID changed during metadata update');
-      const refreshed = planReleaseAssets(files, release.data, overwrite);
+      const refreshed = planReleaseAssets(files, release.data, overwrite, renames);
       for (const file of files) {
         if (planned.get(file)?.id !== refreshed.get(file)?.id) {
           throw new Error(

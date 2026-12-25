@@ -220,7 +220,50 @@ export const normalizeTagName = (tag: string | undefined): string | undefined =>
   return isTag(tag) ? tag.replace('refs/tags/', '') : tag;
 };
 
-export const alignAssetName = (assetName: string): string => {
-  const normalized = assetName.replace(/[ ()]/g, '.');
-  return assetName.startsWith('.') ? `default${normalized}` : normalized;
+// Letters GitHub transliterates that do not decompose into a base letter.
+const transliterated: Record<string, string> = {
+  '×': 'x',
+  Æ: 'AE',
+  Ð: 'D',
+  Ø: 'O',
+  Þ: 'Th',
+  ß: 'ss',
+  æ: 'ae',
+  ð: 'd',
+  '÷': '?',
+  ø: 'o',
+  þ: 'th',
+  Đ: 'D',
+  đ: 'd',
+  Ħ: 'H',
+  ħ: 'h',
+  ı: 'i',
+  Ĳ: 'IJ',
+  ĳ: 'ij',
+  ĸ: 'k',
+  Ŀ: 'L',
+  ŀ: 'l',
+  Ł: 'L',
+  ł: 'l',
+  ŉ: "'n",
+  Ŋ: 'NG',
+  ŋ: 'ng',
+  Œ: 'OE',
+  œ: 'oe',
+  Ŧ: 'T',
+  ŧ: 't',
+  ẞ: 'SS',
+};
+
+// The name GitHub stores for an uploaded file. Recorded behavior, checked against
+// the consumer testbed's docs/github-asset-names.json. Accented Latin letters lose
+// their marks, every other run of characters becomes one dot, and a name reduced
+// to its extension gets a default stem.
+export const storedAssetName = (assetName: string): string => {
+  let name = assetName
+    .normalize('NFC')
+    .replace(/[\u00c0-\u017e\u1e9e]/g, (c) => transliterated[c] ?? c.normalize('NFD')[0]);
+  if (name.startsWith('.')) name = `default${name}`;
+  name = name.replace(/[^a-z0-9_+@-]+/gi, '.').replace(/^\.|\.$/g, '');
+  return name !== assetName && !name.includes('.') ? `default.${name}` : name;
 };
