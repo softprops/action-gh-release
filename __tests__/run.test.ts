@@ -214,7 +214,13 @@ describe('run', () => {
 
     await run();
 
-    expect(mocks.paths).toHaveBeenCalledWith(['dist/*.zip'], 'fixture', expect.any(Map), []);
+    expect(mocks.paths).toHaveBeenCalledWith(
+      ['dist/*.zip'],
+      'fixture',
+      expect.any(Map),
+      [],
+      expect.any(Set),
+    );
     expect(mocks.upload).toHaveBeenCalledWith(
       config,
       mocks.releaser,

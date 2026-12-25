@@ -10,7 +10,15 @@ import {
   validateAssetPaths,
   verifyReleaseAsset,
 } from './assets';
-import { errorMessage, isTag, parseConfig, paths, releaseBody, uploadUrl } from './util';
+import {
+  errorMessage,
+  isTag,
+  parseConfig,
+  paths,
+  releaseBody,
+  unmatchedPattern,
+  uploadUrl,
+} from './util';
 import { currentRepository } from './repository';
 import { requestBudget, uploadQueue } from './upload-queue';
 import { ReplacementGate, replacementLimit } from './replacement';
@@ -34,14 +42,16 @@ export async function run(): Promise<void> {
     }
     const sizes = new Map<string, number>();
     const unmatched: string[] = [];
+    const directories = new Set<string>();
     const files = config.input_files?.length
-      ? paths(config.input_files, config.input_working_directory, sizes, unmatched)
+      ? paths(config.input_files, config.input_working_directory, sizes, unmatched, directories)
       : [];
     unmatched.forEach((pattern) => {
+      const message = unmatchedPattern(pattern, directories.has(pattern));
       if (config.input_fail_on_unmatched_files) {
-        throw new Error(`⚠️  Pattern '${pattern}' does not match any files.`);
+        throw new Error(`⚠️  ${message}`);
       } else {
-        console.warn(`🤔 Pattern '${pattern}' does not match any files.`);
+        console.warn(`🤔 ${message}`);
       }
     });
     config.input_body = releaseBody(config);

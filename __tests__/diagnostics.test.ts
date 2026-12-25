@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -281,6 +281,51 @@ describe('diagnostics through run()', () => {
       const { errors } = await act({ GITHUB_REF: 'refs/heads/main', INPUT_TAG_NAME: 'v1' });
       expect(errors).toEqual([]);
       expect(releases).toMatchObject([{ tag_name: 'v1', draft: false }]);
+    });
+  });
+
+  describe('a pattern that matches only directories', () => {
+    beforeEach(() => {
+      mkdirSync(join(dir, 'dist/sub/empty'), { recursive: true });
+      writeFileSync(join(dir, 'dist/sub/app.txt'), 'app');
+    });
+
+    it.each([
+      ['dist', "'dist/**'"],
+      ['dist/', "'dist/**'"],
+      ['dist/*', "'dist/*/**'"],
+    ])('fails strict matching of %s with a pattern that works', async (pattern, suggestion) => {
+      const strict = { INPUT_FAIL_ON_UNMATCHED_FILES: 'true' };
+      const { errors } = await act({ ...strict, INPUT_FILES: pattern });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain(
+        `Pattern '${pattern}' does not match any files, only directories`,
+      );
+      expect(errors[0]).toContain(suggestion);
+      expect(errors[0]).toContain('archive');
+      expect(trace).toEqual([]);
+
+      const fixed = await act({ ...strict, INPUT_FILES: suggestion.slice(1, -1) });
+      expect(fixed.errors).toEqual([]);
+      expect(releases).toMatchObject([{ assets: [{ name: 'app.txt' }] }]);
+    });
+
+    it('warns and releases without strict matching', async () => {
+      const { errors, warnings } = await act({ INPUT_FILES: 'dist' });
+      expect(errors).toEqual([]);
+      expect(warnings[0]).toContain("'dist' does not match any files, only directories");
+      expect(warnings[0]).toContain("'dist/**'");
+    });
+
+    it('does not suggest the same pattern again for an empty tree', async () => {
+      const { warnings } = await act({ INPUT_FILES: 'dist/sub/empty/**' });
+      expect(warnings[0]).toContain('only empty directories');
+      expect(warnings[0]).not.toContain('**/**');
+    });
+
+    it('does not mention directories when nothing matches', async () => {
+      const { warnings } = await act({ INPUT_FILES: 'missing' });
+      expect(warnings[0]).toBe("🤔 Pattern 'missing' does not match any files.");
     });
   });
 });
