@@ -36,7 +36,7 @@ With this new input, the step fails before it changes or uploads anything if the
 - Never turn a published release back into a draft. If someone published a release while a run was updating it, the update could take it offline again. Earlier versions are affected (#946).
 - Reuse a draft without a tag only if its name matches. Before, a run could overwrite an unrelated draft (#935).
 - Replace and label assets again when `repository` holds a former repository name. This failed since v3.1.0 (#939).
-- Accept a release that another run published at the same moment, instead of failing with "Published releases must have a valid tag". This failed since v3.1.0. The action never repeats the rejected request, and warns that this run's `make_latest` or `prerelease` value may not have been applied (#942, #943).
+- Accept a release that another run published at the same moment. Since v3.1.0 the later run failed with "Published releases must have a valid tag". The action never repeats the rejected request, and warns that this run's `make_latest` or `prerelease` value may not have been applied. The run can still fail if the other one needs more than about a second to publish; the release itself is complete either way (#942, #943).
 - Apply the requested name, notes and other fields when an older release becomes visible only after creating one (#935).
 - Retry temporary errors in all remaining release reads (#936).
 - Warn when `fail_on_unmatched_files` is `true` and `files` is empty. A later version will fail (#937, #945).
