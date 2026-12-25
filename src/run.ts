@@ -8,8 +8,9 @@ import {
   missingReceipts,
   planReleaseAssets,
   validateAssetPaths,
+  verifyReleaseAsset,
 } from './assets';
-import { errorMessage, isTag, parseConfig, paths, unmatchedPatterns, uploadUrl } from './util';
+import { errorMessage, isTag, parseConfig, paths, uploadUrl } from './util';
 import { requestBudget, uploadQueue } from './upload-queue';
 import { ReplacementGate, replacementLimit } from './replacement';
 import { checkDigest } from './upload-transport';
@@ -21,24 +22,22 @@ export async function run(): Promise<void> {
     if (!config.input_tag_name && !isTag(config.github_ref) && !config.input_draft) {
       throw new Error(`⚠️ GitHub Releases requires a tag`);
     }
-    if (config.input_files) {
-      const patterns = unmatchedPatterns(config.input_files, config.input_working_directory);
-      patterns.forEach((pattern) => {
-        if (config.input_fail_on_unmatched_files) {
-          throw new Error(`⚠️  Pattern '${pattern}' does not match any files.`);
-        } else {
-          console.warn(`🤔 Pattern '${pattern}' does not match any files.`);
-        }
-      });
-    }
+    const sizes = new Map<string, number>();
+    const unmatched: string[] = [];
+    const files = config.input_files?.length
+      ? paths(config.input_files, config.input_working_directory, sizes, unmatched)
+      : [];
+    unmatched.forEach((pattern) => {
+      if (config.input_fail_on_unmatched_files) {
+        throw new Error(`⚠️  Pattern '${pattern}' does not match any files.`);
+      } else {
+        console.warn(`🤔 Pattern '${pattern}' does not match any files.`);
+      }
+    });
 
     const releaser = new GitHubReleaser(getOctokit(config.github_token), admission);
     const budget =
       config.input_files?.length && !config.input_preserve_order ? requestBudget() : undefined;
-    const sizes = new Map<string, number>();
-    const files = config.input_files?.length
-      ? paths(config.input_files, config.input_working_directory, sizes)
-      : [];
     if (config.input_files?.length) {
       validateAssetPaths(files, false);
       if (files.length === 0) {
@@ -85,13 +84,7 @@ export async function run(): Promise<void> {
             // With no receipt digest, verify the new ID against the provider
             // before reusing capacity. A small set can use the final listing.
             if (!verified && targets.size > replacementLimit) {
-              await listReleaseAssets(
-                config,
-                releaser,
-                rel,
-                new Map([[asset.id, receipt]]),
-                digests,
-              );
+              await verifyReleaseAsset(config, releaser, rel, asset.id, receipt, digests);
               verified = true;
             }
             admission.received(target.id, verified);

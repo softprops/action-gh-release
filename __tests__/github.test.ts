@@ -36,6 +36,7 @@ const createReleaser = (overrides: Partial<Releaser> = {}): Releaser => ({
   releaseCandidatePages: async function* () {
     throw new Error('Unexpected releaseCandidatePages call');
   },
+  getReleaseAsset: unexpected('getReleaseAsset'),
   listReleaseAssets: unexpected('listReleaseAssets'),
   deleteReleaseAsset: unexpected('deleteReleaseAsset'),
   deleteRelease: unexpected('deleteRelease'),
@@ -431,6 +432,26 @@ describe('github', () => {
         /private-|authorization/i,
       );
       expect(JSON.stringify(error)).not.toContain('private-');
+    });
+
+    it.each([
+      [503, 3],
+      [403, 2],
+    ])('bounds the refresh for a missing asset after HTTP %i', async (status, calls) => {
+      vi.useFakeTimers();
+      const assets = [{ id: 7, name: 'action.zip' }];
+      const list = vi.fn().mockResolvedValueOnce([]).mockRejectedValueOnce({ status });
+      const releaser = createReleaser({ listReleaseAssets: list.mockResolvedValue(assets) });
+      const result = Promise.allSettled([
+        listReleaseAssets(config, releaser, releaseToInspect, uploadedAssetIds, digests),
+      ]);
+      await vi.runAllTimersAsync();
+      expect(await result).toEqual([
+        status === 503
+          ? { status: 'fulfilled', value: assets }
+          : { status: 'rejected', reason: { status } },
+      ]);
+      expect(list).toHaveBeenCalledTimes(calls);
     });
 
     it('does not call the API with a zero attempt budget', async () => {
@@ -1002,6 +1023,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: () => Promise.reject('Not implemented'),
@@ -1044,6 +1066,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: () => Promise.reject('Not implemented'),
@@ -1098,6 +1121,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: deleteReleaseSpy,
@@ -1155,6 +1179,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: deleteReleaseSpy,
@@ -1980,6 +2005,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           yield { data: created ? [createdRelease] : [] };
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: () => Promise.reject('Not implemented'),
@@ -2362,6 +2388,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           throw new Error('Not implemented');
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.resolve([]),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: () => Promise.reject('Not implemented'),
@@ -2579,6 +2606,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           yield { data: lookupCount > 1 ? [duplicateRelease, canonicalRelease] : [] };
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: deleteReleaseSpy,
@@ -2700,6 +2728,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           yield { data: created ? [duplicateRelease, canonicalRelease] : [] };
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: deleteReleaseSpy,
@@ -2816,6 +2845,7 @@ describe('github', () => {
         releaseCandidatePages: async function* () {
           yield { data: lookupCount > 1 ? [canonicalRelease] : [] };
         },
+        getReleaseAsset: () => Promise.reject('Not implemented'),
         listReleaseAssets: () => Promise.reject('Not implemented'),
         deleteReleaseAsset: () => Promise.reject('Not implemented'),
         deleteRelease: deleteReleaseSpy,

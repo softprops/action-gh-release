@@ -10,7 +10,6 @@ import {
   paths,
   releaseBody,
   storedAssetName,
-  unmatchedPatterns,
   uploadUrl,
   type Config,
 } from '../src/util';
@@ -470,16 +469,34 @@ describe('util', () => {
     });
   });
 
-  describe('unmatchedPatterns', () => {
-    it("returns the patterns that don't match any files", async () => {
+  describe('unmatched patterns', () => {
+    const unmatched = (patterns: string[], cwd?: string) => {
+      const result: string[] = [];
+      paths(patterns, cwd, undefined, result);
+      return result;
+    };
+
+    it('reports patterns without a file, in input order', () => {
       assert.deepStrictEqual(
-        unmatchedPatterns(['tests/data/**/*', 'tests/data/does/not/exist/*']),
-        ['tests/data/does/not/exist/*'],
+        unmatched(['none/*', 'tests/data/**/*', 'tests/data/does/not/exist/*', 'none/*']),
+        ['none/*', 'tests/data/does/not/exist/*', 'none/*'],
       );
     });
 
-    it('resolves unmatched relative to working_directory', async () => {
-      assert.deepStrictEqual(unmatchedPatterns(['data/does/not/exist/*'], 'tests'), [
+    it('does not count directories or missing literal names as matches', () => {
+      assert.deepStrictEqual(unmatched(['tests/dat*', 'tests', 'missing.txt', 'README.md']), [
+        'tests/dat*',
+        'tests',
+        'missing.txt',
+      ]);
+    });
+
+    it('counts a pattern whose files an earlier pattern already selected', () => {
+      assert.deepStrictEqual(unmatched(['README.md', 'README.*']), []);
+    });
+
+    it('resolves patterns relative to working_directory', () => {
+      assert.deepStrictEqual(unmatched(['data/**/*', 'data/does/not/exist/*'], 'tests'), [
         'data/does/not/exist/*',
       ]);
     });
