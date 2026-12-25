@@ -1,0 +1,20 @@
+README.md
+  h_9df9c32c3f321d 337
+__tests__/draft-identity.test.ts
+  h_9df9c32c3f321d 239-247
+action.yml
+  h_9df9c32c3f321d 54
+src/github.ts
+  h_9df9c32c3f321d 533-537
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "c06baff8a5d766403f6e031fe8108f499ef14459",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
