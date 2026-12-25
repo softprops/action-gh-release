@@ -202,10 +202,14 @@ describe('a draft without a tag', () => {
     expect(trace).toEqual([list, 'POST /', list, 'GET /50', 'GET /60']);
   });
 
-  it('stops after creating when several older drafts appear', async () => {
-    late = [row({ id: 7, name: 'nightly' }), row({ id: 8, name: 'nightly' })];
-    await expect(run({ ...draft, name: 'nightly' })).rejects.toThrow(/IDs 7, 8, 50/);
-    expect(trace).toEqual([list, 'POST /', list, 'GET /50', 'GET /7', 'GET /8']);
+  it('converges on the oldest draft when concurrent runs created several', async () => {
+    late = [row({ id: 8, name: 'nightly' }), row({ id: 7, name: 'nightly' })];
+    await expect(run({ ...draft, name: 'nightly' })).resolves.toMatchObject({
+      created: false,
+      release: { id: 7 },
+    });
+    expect(trace.filter((request) => request.startsWith('DELETE'))).toEqual(['DELETE /50']);
+    expect(releases.map(({ id }) => id).sort()).toEqual([7, 8]);
   });
 
   it.each([

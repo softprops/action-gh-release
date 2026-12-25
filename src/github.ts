@@ -957,8 +957,6 @@ async function canonicalizeCreatedRelease(
       // A newer draft belongs to a concurrent run that will adopt ours. Adopting
       // it as well would let both runs delete the draft the other one uses.
       recentReleases = recentReleases.filter(({ id }) => id <= createdRelease.id);
-      const older = recentReleases.filter(({ id }) => id !== createdRelease.id);
-      if (older.length > 1) throw ambiguousDrafts([...older, createdRelease]);
     }
 
     const canonicalRelease = pickCanonicalRelease(recentReleases, releaseByTag);
