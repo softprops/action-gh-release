@@ -22,7 +22,6 @@ const mocks = vi.hoisted(() => ({
   parseConfig: vi.fn(),
   isTag: vi.fn(),
   paths: vi.fn(),
-  unmatchedPatterns: vi.fn(),
   uploadUrl: vi.fn(),
 }));
 
@@ -51,7 +50,6 @@ vi.mock('../src/util', async (importOriginal) => {
     parseConfig: mocks.parseConfig,
     isTag: mocks.isTag,
     paths: mocks.paths,
-    unmatchedPatterns: mocks.unmatchedPatterns,
     uploadUrl: mocks.uploadUrl,
   };
 });
@@ -101,8 +99,7 @@ describe('run', () => {
     config = { ...baseConfig };
     mocks.parseConfig.mockImplementation(() => config);
     mocks.isTag.mockImplementation((ref: string) => ref.startsWith('refs/tags/'));
-    mocks.unmatchedPatterns.mockReturnValue([]);
-    mocks.paths.mockReturnValue([]);
+    mocks.paths.mockReset().mockReturnValue([]);
     mocks.uploadUrl.mockImplementation((url: string) => url.split('{')[0]);
     mocks.getOctokit.mockReturnValue({ name: 'octokit' });
     mocks.release.mockResolvedValue({ release: initialRelease, created: true });
@@ -143,29 +140,38 @@ describe('run', () => {
     expect(mocks.release).not.toHaveBeenCalled();
   });
 
-  it('warns with each unmatched input pattern when strict matching is disabled', async () => {
-    config = { ...config, input_files: ['dist/*.zip'] };
-    mocks.unmatchedPatterns.mockReturnValue(['dist/*.zip']);
+  it('warns once per unmatched pattern in input order and uploads the rest', async () => {
+    const actual = await vi.importActual<typeof Util>('../src/util');
+    mocks.paths.mockImplementation(actual.paths);
+    config = { ...config, input_files: ['dist/*.zip', 'README.md', 'missing.txt', 'dist/*.zip'] };
 
     await run();
 
-    expect(console.warn).toHaveBeenCalledWith("🤔 Pattern 'dist/*.zip' does not match any files.");
+    expect(mocks.paths).toHaveBeenCalledOnce();
+    expect(vi.mocked(console.warn).mock.calls).toEqual([
+      ["🤔 Pattern 'dist/*.zip' does not match any files."],
+      ["🤔 Pattern 'missing.txt' does not match any files."],
+      ["🤔 Pattern 'dist/*.zip' does not match any files."],
+    ]);
     expect(mocks.setFailed).not.toHaveBeenCalled();
+    expect(mocks.upload.mock.calls.map((call) => call[3])).toEqual(['README.md']);
   });
 
   it('fails with the unmatched input pattern when strict matching is enabled', async () => {
     config = {
       ...config,
-      input_files: ['dist/*.zip'],
+      input_files: ['README.md', 'dist/*.zip'],
       input_fail_on_unmatched_files: true,
     };
-    mocks.unmatchedPatterns.mockReturnValue(['dist/*.zip']);
+    const actual = await vi.importActual<typeof Util>('../src/util');
+    mocks.paths.mockImplementation(actual.paths);
 
     await run();
 
     expect(mocks.setFailed).toHaveBeenCalledWith(
       "⚠️  Pattern 'dist/*.zip' does not match any files.",
     );
+    expect(mocks.GitHubReleaser).not.toHaveBeenCalled();
     expect(mocks.release).not.toHaveBeenCalled();
   });
 
@@ -205,7 +211,7 @@ describe('run', () => {
 
     await run();
 
-    expect(mocks.paths).toHaveBeenCalledWith(['dist/*.zip'], 'fixture', expect.any(Map));
+    expect(mocks.paths).toHaveBeenCalledWith(['dist/*.zip'], 'fixture', expect.any(Map), []);
     expect(mocks.upload).toHaveBeenCalledWith(
       config,
       mocks.releaser,

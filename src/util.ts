@@ -233,16 +233,23 @@ function* patternFiles(
   }
 }
 
-export const paths = (patterns: string[], cwd?: string, sizes?: Map<string, number>): string[] => {
+// Walk each pattern once. Optionally collect sizes and the patterns without a file.
+export const paths = (
+  patterns: string[],
+  cwd?: string,
+  sizes?: Map<string, number>,
+  unmatched?: string[],
+): string[] => {
   const files = new Set<string>();
   for (const pattern of patterns) {
-    for (const file of patternFiles(pattern, cwd, sizes)) files.add(file);
+    let matched = false;
+    for (const file of patternFiles(pattern, cwd, sizes)) {
+      matched = true;
+      files.add(file);
+    }
+    if (!matched) unmatched?.push(pattern);
   }
   return [...files];
-};
-
-export const unmatchedPatterns = (patterns: string[], cwd?: string): string[] => {
-  return patterns.filter((pattern) => patternFiles(pattern, cwd).next().done);
 };
 
 export const isTag = (ref: string): boolean => {
