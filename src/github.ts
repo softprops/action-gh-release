@@ -7,7 +7,7 @@ import {
   getValidationErrors,
   hasValidationErrorCode,
 } from './api-errors';
-import { planCreation, planUpdate } from './metadata';
+import { planAdoption, planCreation, planUpdate } from './metadata';
 import { planReleaseAssets, validateAssetPaths } from './assets';
 import type { ReplacementGate } from './replacement';
 import { Config, errorMessage, isTag, normalizeTagName, releaseBody } from './util';
@@ -557,7 +557,7 @@ const releaseAttempt = async (
   validateAssetPaths(files, releaser.renamesAssets !== false);
 
   if (_release === undefined) {
-    return createRelease(tag, config, releaser, owner, repo, maxRetries);
+    return createRelease(tag, config, releaser, owner, repo, maxRetries, files);
   }
 
   try {
@@ -565,41 +565,8 @@ const releaseAttempt = async (
     console.log(`Found release ${existingRelease.name} (with id=${existingRelease.id})`);
 
     const update = planUpdate(config, tag, releaseBody(config), existingRelease);
-    if (!update) {
-      console.log(`Release ${tag} metadata is unchanged; skipping the release update`);
-      return { release: existingRelease, created: false };
-    }
-
-    // Avoid applying unrelated metadata edits when the asset plan is already invalid.
-    const overwrite = config.input_overwrite_files !== false;
-    const renames = releaser.renamesAssets;
-    const planned = files.length
-      ? planReleaseAssets(files, existingRelease, overwrite, renames)
-      : undefined;
-    if (update.target_commitish !== existingRelease.target_commitish) {
-      console.log(
-        `Updating commit from "${existingRelease.target_commitish}" to "${update.target_commitish}"`,
-      );
-    }
-    const release = await releaser.updateRelease(
-      { owner, repo, release_id: existingRelease.id, ...update },
-      existingRelease.target_commitish,
-    );
-    if (planned) {
-      if (release.data.id !== existingRelease.id)
-        throw new Error('Release ID changed during metadata update');
-      const refreshed = planReleaseAssets(files, release.data, overwrite, renames);
-      for (const file of files) {
-        if (planned.get(file)?.id !== refreshed.get(file)?.id) {
-          throw new Error(
-            `Release asset identity changed during metadata update: ${file}. Check the inventory before retrying.`,
-          );
-        }
-      }
-    }
     return {
-      release:
-        existingRelease.immutable === true ? { ...release.data, immutable: true } : release.data,
+      release: await updateExisting(config, releaser, owner, repo, existingRelease, update, files),
       created: false,
     };
   } catch (error) {
@@ -623,9 +590,55 @@ const releaseAttempt = async (
     });
     if (matches.length) throw error;
 
-    return createRelease(tag, config, releaser, owner, repo, maxRetries);
+    return createRelease(tag, config, releaser, owner, repo, maxRetries, files);
   }
 };
+
+async function updateExisting(
+  config: Config,
+  releaser: Releaser,
+  owner: string,
+  repo: string,
+  existingRelease: Release,
+  update: Omit<UpdateReleaseParams, 'owner' | 'repo' | 'release_id'> | undefined,
+  files: readonly string[],
+): Promise<Release> {
+  if (!update) {
+    console.log(
+      `Release ${existingRelease.tag_name} metadata is unchanged; skipping the release update`,
+    );
+    return existingRelease;
+  }
+
+  // Avoid applying unrelated metadata edits when the asset plan is already invalid.
+  const overwrite = config.input_overwrite_files !== false;
+  const renames = releaser.renamesAssets;
+  const planned = files.length
+    ? planReleaseAssets(files, existingRelease, overwrite, renames)
+    : undefined;
+  if (update.target_commitish !== existingRelease.target_commitish) {
+    console.log(
+      `Updating commit from "${existingRelease.target_commitish}" to "${update.target_commitish}"`,
+    );
+  }
+  const release = await releaser.updateRelease(
+    { owner, repo, release_id: existingRelease.id, ...update },
+    existingRelease.target_commitish,
+  );
+  if (planned) {
+    if (release.data.id !== existingRelease.id)
+      throw new Error('Release ID changed during metadata update');
+    const refreshed = planReleaseAssets(files, release.data, overwrite, renames);
+    for (const file of files) {
+      if (planned.get(file)?.id !== refreshed.get(file)?.id) {
+        throw new Error(
+          `Release asset identity changed during metadata update: ${file}. Check the inventory before retrying.`,
+        );
+      }
+    }
+  }
+  return existingRelease.immutable === true ? { ...release.data, immutable: true } : release.data;
+}
 
 /**
  * Publishes a draft after all artifacts have been uploaded.
@@ -995,8 +1008,10 @@ async function createRelease(
   owner: string,
   repo: string,
   maxRetries: number,
+  files: readonly string[],
 ): Promise<ReleaseResult | RetryFailure> {
-  const creation = planCreation(config, tag, releaseBody(config));
+  const suppliedBody = releaseBody(config);
+  const creation = planCreation(config, tag, suppliedBody);
   const {
     tag_name,
     target_commitish,
@@ -1081,7 +1096,23 @@ async function createRelease(
     createdRelease,
     maxRetries,
   );
-  return { release: canonical, created: canonical.id === createdRelease.id };
+  if (canonical.id === createdRelease.id) return { release: canonical, created: true };
+
+  // The adopted release predates this request, so it lacks the requested metadata.
+  // Our duplicate is already gone: if this fails, a rerun finds only the adopted
+  // release and applies the same update. Never create another release here.
+  const update = planAdoption(config, tag, suppliedBody, createdRelease.body, canonical);
+  try {
+    return {
+      release: await updateExisting(config, releaser, owner, repo, canonical, update, files),
+      created: false,
+    };
+  } catch (error) {
+    console.log(
+      `⚠️ Release ${canonical.id} for tag ${tag} was found after creating a duplicate, but not updated. Rerun this step to apply the requested values.`,
+    );
+    throw error;
+  }
 }
 
 function isTagCreationBlockedError(error: unknown): boolean {
