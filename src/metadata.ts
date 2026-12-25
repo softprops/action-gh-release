@@ -61,3 +61,25 @@ export function planUpdate(
 
   return { ...fields, name, body, prerelease, target_commitish, draft: existing.draft };
 }
+
+/**
+ * Plans the update of a release found only after this run created a duplicate.
+ * The duplicate's body already holds any generated notes, so none are requested again.
+ */
+export function planAdoption(
+  config: Config,
+  tag: string,
+  suppliedBody: string | undefined,
+  createdBody: string | null | undefined,
+  existing: ExistingMetadata,
+) {
+  if (!config.input_generate_release_notes) return planUpdate(config, tag, suppliedBody, existing);
+  // An update separates generated notes from the text before them with a blank line.
+  const separator = config.input_append_body && existing.body && !suppliedBody ? '\n' : '';
+  return planUpdate(
+    { ...config, input_generate_release_notes: false },
+    tag,
+    `${separator}${createdBody ?? ''}`,
+    existing,
+  );
+}

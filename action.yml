@@ -13,7 +13,7 @@ inputs:
     description: "Gives the release a custom name. Defaults to tag name"
     required: false
   tag_name:
-    description: "Tag for the release. Defaults to the tag that triggered the workflow. Required for other triggers, such as a branch push, a schedule or workflow_dispatch; no git tag has to exist first. refs/tags/<name> values are normalized to <name>."
+    description: "Tag for the release. Defaults to the tag that triggered the workflow. Required for other triggers, such as a branch push, a schedule or workflow_dispatch, unless draft is true; no git tag has to exist first. A draft without a tag is reused only by a run with the same name. refs/tags/<name> values are normalized to <name>."
     required: false
   draft:
     description: "Keeps the release as a draft. Defaults to false. When reusing an existing draft release, set this to true to keep it draft; omit it to publish after upload. On immutable-release repositories, use this for prereleases that upload assets and publish the draft later."
@@ -51,7 +51,7 @@ inputs:
     description: "If specified, a discussion of the specified category is created and linked to the release. The value must be a category that already exists in the repository. If there is already a discussion linked to the release, this parameter is ignored."
     required: false
   generate_release_notes:
-    description: "Whether to automatically generate the name and body for this release. If name is specified, the specified name will be used; otherwise, a name will be automatically generated. If body is specified, the body will be pre-pended to the automatically generated notes. On reruns, existing text is replaced unless append_body is true."
+    description: "Whether to automatically generate the name and body for this release. If name is specified, the specified name will be used; otherwise, a name will be automatically generated. If body is specified, the body will be pre-pended to the automatically generated notes. On reruns, existing text is replaced unless append_body is true. Requires a tag, even for a draft."
     required: false
   previous_tag:
     description: "Optional. When generate_release_notes is enabled, use this tag as GitHub's previous_tag_name comparison base. If omitted, GitHub chooses the comparison base automatically."

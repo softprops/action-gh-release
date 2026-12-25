@@ -329,10 +329,12 @@ response is not independent proof of the stored bytes.
 existing draft release, set `draft: true` to keep it draft; if `draft` is omitted,
 the action will publish that draft after uploading assets.
 
-💡 A draft without a tag (`draft: true` on a branch push without `tag_name`) has nothing
-that identifies it. The action updates an existing draft without a tag, even if another
-workflow created it, and warns when the names differ. Set `tag_name` to keep drafts separate.
-From v3.2.0 it will reuse such a draft only if its name matches.
+💡 A draft without a tag (`draft: true` on a branch push without `tag_name`) is identified
+by its `name`. A rerun updates the draft without a tag that has exactly the same name, and
+creates a new draft if there is none. Drafts without a name match each other. If several
+drafts match, the step fails and lists their IDs before changing anything. Give each workflow
+its own `name`, or set `tag_name`. A changing name, such as one with a date, creates a new
+draft each time. `generate_release_notes` needs a tag and fails without one.
 
 💡 GitHub immutable releases lock assets after publication. When the provider
 reports `immutable: true`, the action refuses asset additions and replacements

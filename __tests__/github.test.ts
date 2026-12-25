@@ -307,21 +307,21 @@ describe('github', () => {
       await expect(findTagFromReleases(releaser, owner, repo, 'v1.0.0')).rejects.toBe(listingError);
     });
 
-    it('finds a release with empty tag name', async () => {
-      const emptyTag = '';
-      const targetRelease = {
-        ...mockRelease,
-        tag_name: emptyTag,
-      };
-
+    it('finds a draft without a tag by name, without a direct lookup', async () => {
+      const draft = { ...mockRelease, tag_name: '', name: 'nightly' };
+      const getReleaseByTag = vi.fn();
       const releaser = {
         ...mockReleaser,
-        getReleaseByTag: () => Promise.resolve({ data: targetRelease }),
+        getReleaseByTag,
+        releaseCandidatePages: async function* () {
+          yield { data: [{ ...draft, id: 2, name: 'other' }, mockRelease, draft] };
+        },
       };
 
-      const result = await findTagFromReleases(releaser, owner, repo, emptyTag);
+      const result = await findTagFromReleases(releaser, owner, repo, '', 1, 'nightly');
 
-      assert.deepStrictEqual(result, targetRelease);
+      assert.deepStrictEqual(result, draft);
+      expect(getReleaseByTag).not.toHaveBeenCalled();
     });
   });
 

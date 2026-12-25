@@ -7,7 +7,7 @@ import {
   getValidationErrors,
   hasValidationErrorCode,
 } from './api-errors';
-import { planCreation, planUpdate } from './metadata';
+import { planAdoption, planCreation, planUpdate } from './metadata';
 import { planReleaseAssets, validateAssetPaths } from './assets';
 import type { ReplacementGate } from './replacement';
 import { Config, errorMessage, isTag, normalizeTagName, releaseBody } from './util';
@@ -246,19 +246,20 @@ export class GitHubReleaser implements Releaser {
     repo: string;
     tag: string;
   }): Promise<{ data: Release }> {
-    // GitHub identifies every response. Compatible servers such as Gitea do not.
-    const observe = (headers: unknown) => {
-      const seen = asRecord(headers);
-      if (seen) this.renamesAssets = seen['x-github-request-id'] !== undefined;
-    };
     try {
       const response = await readWithBackoff(() => this.github.rest.repos.getReleaseByTag(params));
-      observe(response.headers);
+      this.observeServer(response.headers);
       return response;
     } catch (error) {
-      observe(asRecord(asRecord(error)?.response)?.headers);
+      this.observeServer(asRecord(asRecord(error)?.response)?.headers);
       throw error;
     }
+  }
+
+  // GitHub identifies every response. Compatible servers such as Gitea do not.
+  private observeServer(headers: unknown) {
+    const seen = asRecord(headers);
+    if (seen) this.renamesAssets = seen['x-github-request-id'] !== undefined;
   }
 
   async getReleaseNotes(params: ReleaseNotesParams): Promise<{
@@ -369,9 +370,13 @@ export class GitHubReleaser implements Releaser {
         if (cursor !== null || ![404, 405, 501].includes(getErrorStatus(error) ?? 0)) {
           throw error;
         }
-        yield* this.github.paginate.iterator(
+        for await (const listed of this.github.paginate.iterator<Release>(
           this.github.rest.repos.listReleases.endpoint.merge({ owner, repo, per_page: 100 }),
-        );
+        )) {
+          // Without a tag there is no direct lookup to identify the server.
+          if (this.renamesAssets === undefined) this.observeServer(listed.headers);
+          yield listed;
+        }
         return;
       }
 
@@ -525,12 +530,17 @@ const releaseAttempt = async (
     normalizeTagName(config.input_tag_name) ||
     (isTag(config.github_ref) ? config.github_ref.replace('refs/tags/', '') : '');
 
+  if (config.input_generate_release_notes && !tag) {
+    throw new Error(
+      '⚠️ generate_release_notes needs tag_name: GitHub cannot generate notes for a draft without a tag.',
+    );
+  }
   if (config.input_generate_release_notes && config.input_previous_tag) {
     console.log(`📝 Generating release notes using previous tag ${config.input_previous_tag}`);
   }
   let _release: Release | undefined;
   try {
-    _release = await findTagFromReleases(releaser, owner, repo, tag, maxRetries);
+    _release = await findTagFromReleases(releaser, owner, repo, tag, maxRetries, config.input_name);
   } catch (error) {
     const notFound =
       getErrorStatus(error) === 404 ? '404' : isRepositoryNotFound(error) && 'NOT_FOUND';
@@ -547,55 +557,16 @@ const releaseAttempt = async (
   validateAssetPaths(files, releaser.renamesAssets !== false);
 
   if (_release === undefined) {
-    return createRelease(tag, config, releaser, owner, repo, maxRetries);
+    return createRelease(tag, config, releaser, owner, repo, maxRetries, files);
   }
 
   try {
     const existingRelease = _release;
     console.log(`Found release ${existingRelease.name} (with id=${existingRelease.id})`);
-    // Without a tag nothing identifies the draft, so this may be unrelated work.
-    if (!tag && (existingRelease.name || '') !== (config.input_name || '')) {
-      console.warn(
-        `⚠️ This run has no tag, so it updates the existing draft "${existingRelease.name || 'without a name'}" (${existingRelease.id}). Set tag_name to use a separate draft. v3.2.0 will reuse a draft without a tag only if its name matches.`,
-      );
-    }
 
     const update = planUpdate(config, tag, releaseBody(config), existingRelease);
-    if (!update) {
-      console.log(`Release ${tag} metadata is unchanged; skipping the release update`);
-      return { release: existingRelease, created: false };
-    }
-
-    // Avoid applying unrelated metadata edits when the asset plan is already invalid.
-    const overwrite = config.input_overwrite_files !== false;
-    const renames = releaser.renamesAssets;
-    const planned = files.length
-      ? planReleaseAssets(files, existingRelease, overwrite, renames)
-      : undefined;
-    if (update.target_commitish !== existingRelease.target_commitish) {
-      console.log(
-        `Updating commit from "${existingRelease.target_commitish}" to "${update.target_commitish}"`,
-      );
-    }
-    const release = await releaser.updateRelease(
-      { owner, repo, release_id: existingRelease.id, ...update },
-      existingRelease.target_commitish,
-    );
-    if (planned) {
-      if (release.data.id !== existingRelease.id)
-        throw new Error('Release ID changed during metadata update');
-      const refreshed = planReleaseAssets(files, release.data, overwrite, renames);
-      for (const file of files) {
-        if (planned.get(file)?.id !== refreshed.get(file)?.id) {
-          throw new Error(
-            `Release asset identity changed during metadata update: ${file}. Check the inventory before retrying.`,
-          );
-        }
-      }
-    }
     return {
-      release:
-        existingRelease.immutable === true ? { ...release.data, immutable: true } : release.data,
+      release: await updateExisting(config, releaser, owner, repo, existingRelease, update, files),
       created: false,
     };
   } catch (error) {
@@ -614,14 +585,60 @@ const releaseAttempt = async (
       if (getErrorStatus(lookupError) !== 404) throw lookupError;
     }
     if (original || (await findTagFromReleases(releaser, owner, repo, tag, 0))) throw error;
-    const matches = await recentReleasesByTag(releaser, owner, repo, tag, {
+    const matches = await recentReleasesByTag(releaser, owner, repo, tag, config.input_name, {
       requireReadableMatches: true,
     });
     if (matches.length) throw error;
 
-    return createRelease(tag, config, releaser, owner, repo, maxRetries);
+    return createRelease(tag, config, releaser, owner, repo, maxRetries, files);
   }
 };
+
+async function updateExisting(
+  config: Config,
+  releaser: Releaser,
+  owner: string,
+  repo: string,
+  existingRelease: Release,
+  update: Omit<UpdateReleaseParams, 'owner' | 'repo' | 'release_id'> | undefined,
+  files: readonly string[],
+): Promise<Release> {
+  if (!update) {
+    console.log(
+      `Release ${existingRelease.tag_name} metadata is unchanged; skipping the release update`,
+    );
+    return existingRelease;
+  }
+
+  // Avoid applying unrelated metadata edits when the asset plan is already invalid.
+  const overwrite = config.input_overwrite_files !== false;
+  const renames = releaser.renamesAssets;
+  const planned = files.length
+    ? planReleaseAssets(files, existingRelease, overwrite, renames)
+    : undefined;
+  if (update.target_commitish !== existingRelease.target_commitish) {
+    console.log(
+      `Updating commit from "${existingRelease.target_commitish}" to "${update.target_commitish}"`,
+    );
+  }
+  const release = await releaser.updateRelease(
+    { owner, repo, release_id: existingRelease.id, ...update },
+    existingRelease.target_commitish,
+  );
+  if (planned) {
+    if (release.data.id !== existingRelease.id)
+      throw new Error('Release ID changed during metadata update');
+    const refreshed = planReleaseAssets(files, release.data, overwrite, renames);
+    for (const file of files) {
+      if (planned.get(file)?.id !== refreshed.get(file)?.id) {
+        throw new Error(
+          `Release asset identity changed during metadata update: ${file}. Check the inventory before retrying.`,
+        );
+      }
+    }
+  }
+  return existingRelease.immutable === true ? { ...release.data, immutable: true } : release.data;
+}
 
 /**
  * Publishes a draft after all artifacts have been uploaded.
@@ -781,11 +798,15 @@ async function rejectBlockedTag(
  * scan of recent releases and briefly retries in case the listing is not yet
  * consistent.
  *
+ * Without a tag only the name identifies a draft, so there is no direct lookup
+ * and more than one draft with that name is an error.
+ *
  * @param releaser - The GitHub API wrapper for release operations
  * @param owner - The owner of the repository
  * @param repo - The name of the repository
  * @param tag - The tag name to search for
  * @param listingAttempts - The maximum number of listing attempts after a direct 404
+ * @param name - The release name, which identifies a draft only when the tag is empty
  * @returns The release with the given tag name, or undefined if no release with that tag name is found
  */
 export async function findTagFromReleases(
@@ -794,13 +815,16 @@ export async function findTagFromReleases(
   repo: string,
   tag: string,
   listingAttempts: number = 1,
+  name?: string | null,
 ): Promise<Release | undefined> {
-  try {
-    const { data: release } = await releaser.getReleaseByTag({ owner, repo, tag });
-    return release;
-  } catch (error) {
-    if (getErrorStatus(error) !== 404) {
-      throw error;
+  if (tag) {
+    try {
+      const { data: release } = await releaser.getReleaseByTag({ owner, repo, tag });
+      return release;
+    } catch (error) {
+      if (getErrorStatus(error) !== 404) {
+        throw error;
+      }
     }
   }
 
@@ -810,7 +834,8 @@ export async function findTagFromReleases(
 
   const attempts = Math.max(1, listingAttempts);
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const recentReleases = await recentReleasesByTag(releaser, owner, repo, tag);
+    const recentReleases = await recentReleasesByTag(releaser, owner, repo, tag, name);
+    if (!tag && recentReleases.length > 1) throw ambiguousDrafts(recentReleases);
     const canonicalRelease = pickCanonicalRelease(recentReleases, undefined);
     if (canonicalRelease) {
       return canonicalRelease;
@@ -827,18 +852,32 @@ export async function findTagFromReleases(
 const CREATED_RELEASE_DISCOVERY_RETRY_DELAY_MS = 1000;
 const RECENT_RELEASE_SCAN_PAGES = 2;
 
+function ambiguousDrafts(drafts: Release[]): Error {
+  const kind = drafts[0].name ? `named "${drafts[0].name}" without a tag` : 'without a tag or name';
+  const ids = drafts.map(({ id }) => id).join(', ');
+  return new Error(
+    `Found ${drafts.length} drafts ${kind} (IDs ${ids}), so the one to update is unclear. Set tag_name, or delete or rename the extra drafts.`,
+  );
+}
+
+// Without a tag, only drafts with the same name match. A missing name can be null or empty.
 async function recentReleasesByTag(
   releaser: Releaser,
   owner: string,
   repo: string,
   tag: string,
+  name: string | null | undefined,
   options?: { requireReadableMatches: boolean },
 ): Promise<Release[]> {
   const matches: Release[] = [];
   let pages = 0;
 
   for await (const page of releaser.releaseCandidatePages({ owner, repo, tag, ...options })) {
-    matches.push(...page.data.filter((release) => release.tag_name === tag));
+    matches.push(
+      ...page.data.filter(
+        (release) => release.tag_name === tag && (tag || (release.name || '') === (name || '')),
+      ),
+    );
     pages += 1;
 
     if (pages >= RECENT_RELEASE_SCAN_PAGES) {
@@ -912,7 +951,13 @@ async function canonicalizeCreatedRelease(
     // Poll only a successful but still-empty discovery. The adapter already
     // exhausted its read budget or rejected a non-retryable error.
     const releaseByTag = await findTagFromReleases(releaser, owner, repo, tag, 0);
-    const recentReleases = await recentReleasesByTag(releaser, owner, repo, tag);
+    // Compare names as stored, in case the provider changed the requested one.
+    let recentReleases = await recentReleasesByTag(releaser, owner, repo, tag, createdRelease.name);
+    if (!tag) {
+      // A newer draft belongs to a concurrent run that will adopt ours. Adopting
+      // it as well would let both runs delete the draft the other one uses.
+      recentReleases = recentReleases.filter(({ id }) => id <= createdRelease.id);
+    }
 
     const canonicalRelease = pickCanonicalRelease(recentReleases, releaseByTag);
     if (canonicalRelease) {
@@ -961,8 +1006,10 @@ async function createRelease(
   owner: string,
   repo: string,
   maxRetries: number,
+  files: readonly string[],
 ): Promise<ReleaseResult | RetryFailure> {
-  const creation = planCreation(config, tag, releaseBody(config));
+  const suppliedBody = releaseBody(config);
+  const creation = planCreation(config, tag, suppliedBody);
   const {
     tag_name,
     target_commitish,
@@ -994,11 +1041,11 @@ async function createRelease(
       // A lost response does not authorize a second POST. Only accept a visible
       // matching result; ownership is uncertain, so never clean it up as ours.
       if (errorStatus !== undefined && errorStatus >= 500 && errorStatus < 600) {
-        const found = await findTagFromReleases(releaser, owner, repo, tag, maxRetries);
+        const found = await findTagFromReleases(releaser, owner, repo, tag, maxRetries, name);
         if (
           found &&
           found.tag_name === tag &&
-          found.name === name &&
+          (found.name || '') === name &&
           found.draft === draft &&
           found.prerelease === Boolean(prerelease) &&
           !generate_release_notes &&
@@ -1047,7 +1094,23 @@ async function createRelease(
     createdRelease,
     maxRetries,
   );
-  return { release: canonical, created: canonical.id === createdRelease.id };
+  if (canonical.id === createdRelease.id) return { release: canonical, created: true };
+
+  // The adopted release predates this request, so it lacks the requested metadata.
+  // Our duplicate is already gone: if this fails, a rerun finds only the adopted
+  // release and applies the same update. Never create another release here.
+  const update = planAdoption(config, tag, suppliedBody, createdRelease.body, canonical);
+  try {
+    return {
+      release: await updateExisting(config, releaser, owner, repo, canonical, update, files),
+      created: false,
+    };
+  } catch (error) {
+    console.log(
+      `⚠️ Release ${canonical.id} for tag ${tag} was found after creating a duplicate, but not updated. Rerun this step to apply the requested values.`,
+    );
+    throw error;
+  }
 }
 
 function isTagCreationBlockedError(error: unknown): boolean {
