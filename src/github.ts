@@ -10,6 +10,7 @@ import {
 import { planAdoption, planCreation, planUpdate } from './metadata';
 import { planReleaseAssets, validateAssetPaths } from './assets';
 import type { ReplacementGate } from './replacement';
+import { currentRepository } from './repository';
 import { Config, errorMessage, isTag, normalizeTagName } from './util';
 
 type GitHub = InstanceType<typeof GitHub>;
@@ -24,6 +25,7 @@ export type UploadResponse = { status: number; data: RemoteAsset };
 
 export interface Release {
   id: number;
+  url?: string;
   upload_url: string;
   html_url: string;
   tag_name: string;
@@ -512,7 +514,8 @@ export class GitHubReleaser implements Releaser {
   }
 
   async deleteRelease(params: { owner: string; repo: string; release_id: number }): Promise<void> {
-    await this.github.rest.repos.deleteRelease(params);
+    // Never delete through a redirect to a repository that was not checked.
+    await this.github.rest.repos.deleteRelease({ ...params, request: { redirect: 'error' } });
   }
 
   async updateReleaseAsset(params: {
@@ -1166,6 +1169,8 @@ async function createRelease(
     }
   }
 
+  // The duplicate cleanup below deletes by ID, so it needs the current name.
+  [owner, repo] = currentRepository(`${owner}/${repo}`, createdRelease).split('/');
   // A failure reconciling a confirmed POST is never a create failure.
   const canonical = await canonicalizeCreatedRelease(
     config,

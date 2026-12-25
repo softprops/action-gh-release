@@ -1,5 +1,5 @@
 import { defaults } from '@actions/github/lib/utils';
-import { getErrorStatus } from './api-errors';
+import { getErrorMessage, getErrorStatus } from './api-errors';
 
 export const replacementLimit = 8;
 
@@ -72,6 +72,11 @@ export class ReplacementGate {
           return response;
         } catch (error) {
           if (kind !== 'label') this.stop();
+          if (error instanceof Error && getErrorMessage(error.cause) === 'unexpected redirect')
+            throw new Error(
+              'The server redirected this request, and the action did not follow it. If the repository was renamed or moved, set repository to its current name.',
+              { cause: error },
+            );
           throw error;
         }
       },

@@ -11,6 +11,7 @@ import {
   verifyReleaseAsset,
 } from './assets';
 import { errorMessage, isTag, parseConfig, paths, releaseBody, uploadUrl } from './util';
+import { currentRepository } from './repository';
 import { requestBudget, uploadQueue } from './upload-queue';
 import { ReplacementGate, replacementLimit } from './replacement';
 import { checkDigest } from './upload-transport';
@@ -58,6 +59,13 @@ export async function run(): Promise<void> {
     const releaseResult = await release(config, releaser, undefined, files);
     let rel = releaseResult.release;
     const releaseWasCreated = releaseResult.created;
+    const repository = currentRepository(config.github_repository, rel);
+    if (repository !== config.github_repository) {
+      console.warn(
+        `⚠️ Repository ${config.github_repository} is now ${repository}. This run uses the new name. If you set repository, change it to ${repository}.`,
+      );
+      config.github_repository = repository;
+    }
     const uploaded = new Map<number, Pick<RemoteAsset, 'name' | 'size'>>();
     const digests = new Map<number, string>();
     if (files.length) {

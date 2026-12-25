@@ -41,7 +41,7 @@ inputs:
     description: "Fails before changing or uploading anything if the tag already has a published release or prerelease. An existing draft is still reused, and a git tag without a release is not a failure. No effect on a draft without a tag. This is a check, not a lock: use a concurrency group for runs that can overlap. Defaults to false, which updates the existing release. Must be true or false."
     required: false
   repository:
-    description: "Repository to make releases against, in <owner>/<repo> format. URLs and bare names are rejected."
+    description: "Repository to make releases against, in <owner>/<repo> format. URLs and bare names are rejected. If the repository was renamed, the action warns and uses its current name."
     required: false
   token:
     description: "Authorized GitHub token or PAT. Defaults to github.token when omitted, so a GITHUB_TOKEN environment variable is ignored unless this input is an empty string. Pass a PAT through this input."
