@@ -1,4 +1,4 @@
-import { setFailed, setOutput } from '@actions/core';
+import { setFailed, setOutput, warning } from '@actions/core';
 import { getOctokit } from '@actions/github';
 import { env } from 'process';
 import { GitHubReleaser, release, finalizeRelease, type RemoteAsset } from './github';
@@ -36,8 +36,9 @@ export async function run(): Promise<void> {
     }
     // The runner passes the same empty value for an omitted input and an empty expression.
     if (config.input_fail_on_unmatched_files && !config.input_files?.length) {
-      throw new Error(
-        '⚠️ fail_on_unmatched_files is true, but files has no patterns. If files uses a variable or expression, it may be empty. For a release without files, remove fail_on_unmatched_files.',
+      // Shared workflows set the flag for steps that legitimately have no files.
+      warning(
+        'fail_on_unmatched_files is true, but files is empty, so no files are uploaded. If files uses a variable or expression, check its value. A later version will fail here. For a release without files, set fail_on_unmatched_files to false.',
       );
     }
     const sizes = new Map<string, number>();

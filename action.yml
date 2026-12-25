@@ -7,7 +7,7 @@ inputs:
     description: "Release description. Combined notes longer than 125,000 Unicode code points are truncated with a warning."
     required: false
   body_path:
-    description: "Path to load note-worthy description of changes in release from. Resolved from the workspace, not working_directory. If it cannot be read, body is used with a warning; without body the step fails."
+    description: "Path to load note-worthy description of changes in release from. Resolved from the workspace, not working_directory. If it cannot be read, body or generated notes are used with a warning; without either the step fails."
     required: false
   name:
     description: "Gives the release a custom name. Defaults to tag name"
@@ -35,7 +35,7 @@ inputs:
     required: false
     default: 'true'
   fail_on_unmatched_files:
-    description: "Fails if `files` is empty or any of its globs match nothing. Defaults to false. Must be true or false."
+    description: "Fails if any of the `files` globs match nothing, and warns if `files` is empty. Defaults to false. Must be true or false."
     required: false
   fail_on_published_release:
     description: "Fails before changing or uploading anything if the tag already has a published release, including a published prerelease. An existing draft is still reused, and a git tag without a release is not a failure. No effect on a draft without a tag. This is a check, not a lock: use a concurrency group for runs that can overlap. Defaults to false, which updates the existing release. Must be true or false."
