@@ -84,13 +84,15 @@ describe('inputs through run()', () => {
     await run();
     // A rejected input must fail the step under test, not the test runner.
     process.exitCode = exitCode;
-    const errors = write.mock.calls
-      .map(([text]) => String(text))
-      .filter((text) => text.startsWith('::error::'));
+    const lines = write.mock.calls.map(([text]) => String(text));
+    const errors = lines.filter((text) => text.startsWith('::error::'));
     write.mockRestore();
     return {
       errors,
-      warnings: warn.mock.calls.map(([text]) => String(text)),
+      warnings: [
+        ...warn.mock.calls.map(([text]) => String(text)),
+        ...lines.filter((text) => text.startsWith('::warning::')),
+      ],
       outputs: readFileSync(output, 'utf8'),
     };
   };
@@ -154,13 +156,12 @@ describe('inputs through run()', () => {
     ['omitted', {}],
     ['empty', { INPUT_FILES: '' }],
     ['only separators', { INPUT_FILES: ' \n,\r\n , ' }],
-  ])('fails strict matching when files is %s', async (_name, inputs) => {
-    await expectRejected(
+  ])('warns about strict matching when files is %s', async (_name, inputs) => {
+    const { warnings } = await expectReleased(
       { INPUT_FAIL_ON_UNMATCHED_FILES: 'true', ...inputs },
-      'files has no patterns',
-      'may be empty',
-      'remove fail_on_unmatched_files',
+      { draft: false },
     );
+    expect(warnings).toEqual([expect.stringContaining('files is empty, so no files are uploaded')]);
   });
 
   it.each<[string, Record<string, string>]>([
@@ -183,12 +184,6 @@ describe('inputs through run()', () => {
     ['is missing', 'missing.md', 'ENOENT', {}],
     ['is a directory', '.', 'EISDIR', {}],
     ['is missing and body is blank', 'missing.md', 'ENOENT', { INPUT_BODY: ' \n' }],
-    [
-      'is missing with generated notes',
-      'missing.md',
-      'ENOENT',
-      { INPUT_GENERATE_RELEASE_NOTES: 'true' },
-    ],
   ])('fails when body_path %s', async (_name, file, code, inputs) => {
     const path = join(dir, file);
     await expectRejected(
@@ -196,6 +191,16 @@ describe('inputs through run()', () => {
       `body_path "${path}" (${code})`,
       'resolved from the workspace, not from working_directory',
     );
+  });
+
+  it('releases generated notes with a warning when body_path is missing', async () => {
+    release.body = 'generated';
+    const { warnings } = await expectReleased(
+      { INPUT_BODY_PATH: join(dir, 'missing.md'), INPUT_GENERATE_RELEASE_NOTES: 'true' },
+      { draft: false, body: 'generated' },
+    );
+    expect(warnings).toEqual([expect.stringContaining('(ENOENT). The release gets only the')]);
+    expect(requests).toContain('POST /repos/owner/repo/releases/generate-notes');
   });
 
   it('does not look for body_path in working_directory', async () => {

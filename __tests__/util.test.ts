@@ -219,7 +219,7 @@ describe('util', () => {
         'rejects %j',
         (value) => {
           expect(rejection({ [`INPUT_${name.toUpperCase()}`]: value })).toBe(
-            `⚠️ Unsupported input values:\n${name} is ${JSON.stringify(value)}. Accepted: true, false. Example: ${name}: 'yes' -> ${name}: true`,
+            `⚠️ Unsupported input values:\n${name} is ${JSON.stringify(value)}. Accepted: true, false. Before v3.2.0 it counted as false; use false to keep that.`,
           );
         },
       );
@@ -237,7 +237,7 @@ describe('util', () => {
     });
     it.each(['yes', 'semver', '1', ' '])('rejects make_latest %j', (value) => {
       expect(rejection({ INPUT_MAKE_LATEST: value })).toContain(
-        `make_latest is ${JSON.stringify(value)}. Accepted: true, false, legacy. Example: `,
+        `make_latest is ${JSON.stringify(value)}. Accepted: true, false, legacy. Before v3.2.0 it was ignored`,
       );
     });
 

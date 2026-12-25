@@ -2,6 +2,7 @@ import * as glob from 'glob';
 import { statSync, readFileSync } from 'fs';
 import { homedir } from 'os';
 import * as pathLib from 'path';
+import { warning } from '@actions/core';
 
 export interface Config {
   github_token: string;
@@ -55,6 +56,7 @@ export const uploadUrl = (url: string): string => {
 };
 
 // Read once, before the first request, so an unreadable file cannot publish empty notes.
+// Generated notes fill the release without it.
 export const releaseBody = (config: Config): string | undefined => {
   const path = config.input_body_path;
   if (!path) return config.input_body;
@@ -62,13 +64,15 @@ export const releaseBody = (config: Config): string | undefined => {
     return readFileSync(path, 'utf8');
   } catch (err: any) {
     const failure = `Failed to read body_path "${path}" (${err?.code ?? 'ERR'}).`;
-    if (!config.input_body?.trim()) {
+    if (!config.input_body?.trim() && !config.input_generate_release_notes) {
       throw new Error(
         `⚠️ ${failure} body_path is resolved from the workspace, not from working_directory. Fix the path, or set body as a fallback.`,
         { cause: err },
       );
     }
-    console.warn(`⚠️ ${failure} Falling back to 'body' input.`);
+    warning(
+      `${failure} ${config.input_body?.trim() ? "Falling back to 'body' input." : 'The release gets only the generated notes.'}`,
+    );
     return config.input_body;
   }
 };
@@ -118,9 +122,9 @@ const parseToken = (env: Env): string => {
 };
 
 // Names one rejected value. All of them are reported together by parseConfig.
-const invalidInput = (name: string, raw: string, accepted: string, example: string): string =>
+const invalidInput = (name: string, raw: string, accepted: string, advice: string): string =>
   // Never print part of a long value: the runner masks only complete secrets.
-  `${name} is ${raw.length > 100 ? `${raw.length} characters long` : JSON.stringify(raw)}. Accepted: ${accepted}. Example: ${example}`;
+  `${name} is ${raw.length > 100 ? `${raw.length} characters long` : JSON.stringify(raw)}. Accepted: ${accepted}. ${advice}`;
 
 const parseChoice = <T extends string>(
   env: Env,
@@ -133,7 +137,12 @@ const parseChoice = <T extends string>(
   const value = raw.trim().toLowerCase();
   const choice = choices.find((candidate) => candidate === value);
   if (!choice) {
-    problems.push(invalidInput(name, raw, choices.join(', '), `${name}: 'yes' -> ${name}: true`));
+    // Say what the value did before, so a fix does not reverse a working setting.
+    const before =
+      name === 'make_latest'
+        ? 'Before v3.2.0 it was ignored; remove the input to keep that.'
+        : 'Before v3.2.0 it counted as false; use false to keep that.';
+    problems.push(invalidInput(name, raw, choices.join(', '), before));
   }
   return choice;
 };
@@ -148,7 +157,7 @@ const parseRepository = (env: Env, problems: string[]): string => {
         'repository',
         raw,
         'owner/name',
-        'repository: https://github.com/owner/name -> repository: owner/name',
+        'Example: repository: https://github.com/owner/name -> repository: owner/name',
       ),
     );
   }
