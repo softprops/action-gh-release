@@ -145,7 +145,7 @@ jobs:
 
 > **⚠️ Note:** Notice the `|` in the yaml syntax above ☝️. That lets you effectively declare a multi-line yaml string. You can learn more about multi-line yaml syntax [here](https://yaml-multiline.info)
 
-> **⚠️ Note for Windows:** Both `\` and `/` path separators are accepted in `files` globs. If you need to match a literal glob metacharacter such as `[` or `]`, keep escaping the metacharacter itself in the pattern.
+> **⚠️ Note for Windows:** Both `\` and `/` path separators are accepted in `files` globs. A backslash is always a separator there, so it cannot escape a character. To match a literal `[`, `*` or `?`, put it in brackets: `[[]1].zip` matches `[1].zip` on every platform.
 
 **Use one publisher per release.** Matrix builds can run in parallel: give their artifacts distinct filenames, then collect them in one publish job that `needs` the builds. GitHub's [asset API](https://docs.github.com/en/rest/releases/assets#upload-a-release-asset) does not replace file contents atomically. With `overwrite_files: true`, replacement deletes the old asset before uploading the new one. Competing writers can fail or leave no asset, even if one job reports success. Identical contents do not make concurrent uploads safe.
 
@@ -200,8 +200,7 @@ jobs:
           repository: my_gh_org/my_gh_repo
           # note you'll typically need to create a personal access token
           # with permissions to create releases in the other repo.
-          # A non-empty explicit token overrides GITHUB_TOKEN.
-          # Omit the input to use github.token; passing "" treats the token as unset.
+          # Pass it here. A GITHUB_TOKEN environment variable is not used.
           token: ${{ secrets.CUSTOM_GITHUB_TOKEN }}
 ```
 
@@ -236,15 +235,15 @@ The following are optional as `step.with` keys
 | `draft`                    | Boolean | Keep the release as a draft. Defaults to false. When reusing an existing draft release, set this to true to keep it draft; omit it to publish after upload.                                                                                                                                                                                                                                                                                 |
 | `prerelease`               | Boolean | Indicator of whether or not is a prerelease                                                                                                                                                                                                                                                                                                                                                                                                     |
 | `preserve_order`           | Boolean | Upload assets sequentially in the provided order. This controls the action's upload behavior, but it does not control the final asset ordering that GitHub may display on the release page or return from the Releases API.                                                                                                                                                                                                                 |
-| `files`                    | String  | Newline-delimited globs of paths to assets to upload for release. Overlapping globs upload each matched path once, at its first match. Escape glob metacharacters when you need to match a literal filename that contains them, such as `[` or `]`. `~/...` expands to the runner home directory. On Windows, both `\` and `/` separators are accepted. GitHub may normalize raw asset filenames that contain special characters; the action restores the asset label when possible, but the final download name remains GitHub-controlled. |
+| `files`                    | String  | Newline-delimited globs of paths to assets to upload for release. Overlapping globs upload each matched path once, at its first match. Put a glob metacharacter in brackets to match it literally: `[[]1].zip` matches `[1].zip`. `~/...` expands to the runner home directory. On Windows, both `\` and `/` separators are accepted. GitHub may normalize raw asset filenames that contain special characters; the action restores the asset label when possible, but the final download name remains GitHub-controlled. |
 | `working_directory`        | String  | Base directory to resolve `files` globs against. Use this when release assets live under a subdirectory. If omitted, the action resolves `files` from `${{ github.workspace }}`.                                                                                                                                                                                                                                                          |
 | `overwrite_files`          | Boolean | Indicator of whether files should be overwritten when they already exist. Defaults to true                                                                                                                                                                                                                                                                                                                                                      |
 | `name`                     | String  | Name of the release. defaults to tag name                                                                                                                                                                                                                                                                                                                                                                                                       |
-| `tag_name`                 | String  | Name of a tag. defaults to `github.ref_name`. `refs/tags/<name>` values are normalized to `<name>`.                                                                                                                                                                                                                                                                                                                                                |
+| `tag_name`                 | String  | Tag for the release. Defaults to the tag that triggered the workflow. Set it for any other trigger, such as a branch push, a schedule or `workflow_dispatch`. The tag does not have to exist: GitHub creates it when the release is published. `refs/tags/<name>` values are normalized to `<name>`.                                                                                                                                                                                                                                                                                                                                                |
 | `fail_on_unmatched_files`  | Boolean | Indicator of whether to fail if any of the `files` globs match nothing                                                                                                                                                                                                                                                                                                                                                                          |
 | `repository`               | String  | Name of a target repository in `<owner>/<repo>` format. Defaults to GITHUB_REPOSITORY env variable                                                                                                                                                                                                                                                                                                                                              |
 | `target_commitish`         | String  | Commitish value that determines where the Git tag is created from. Can be any branch or commit SHA. Defaults to repository default branch. When creating a new tag for an older commit, `github.token` may not have permission to create the ref; use a PAT or another token with sufficient contents permissions if you hit `403 Resource not accessible by integration`.                                                                 |
-| `token`                    | String  | Authorized GitHub token or PAT. Defaults to `${{ github.token }}` when omitted. A non-empty explicit token overrides `GITHUB_TOKEN`. Passing `""` treats the token as explicitly unset, so omit the input entirely or use an expression such as `${{ inputs.token || github.token }}` when wrapping this action in a composite action.                                                                                                                                                  |
+| `token`                    | String  | Authorized GitHub token or PAT. Defaults to `${{ github.token }}` when omitted. Pass a PAT here: a `GITHUB_TOKEN` environment variable is ignored unless this input is `""`. A composite action that wraps this one should omit the input or pass `${{ inputs.token || github.token }}`.                                                                                                                                                  |
 | `discussion_category_name` | String  | If specified, a discussion of the specified category is created and linked to the release. The value must be a category that already exists in the repository. For more information, see ["Managing categories for discussions in your repository."](https://docs.github.com/en/discussions/managing-discussions-for-your-community/managing-categories-for-discussions-in-your-repository)                                                     |
 | `generate_release_notes`   | Boolean | Whether to automatically generate the name and body for this release. If name is specified, the specified name will be used; otherwise, a name will be automatically generated. If body is specified, the body will be pre-pended to the automatically generated notes. See the [GitHub docs for this feature](https://docs.github.com/en/repositories/releasing-projects-on-github/automatically-generated-release-notes) for more information |
 | `previous_tag`             | String  | Optional. When `generate_release_notes` is enabled, use this tag as GitHub's `previous_tag_name` comparison base. If omitted, GitHub chooses the comparison base automatically.                                                                                                                                                                                                               |
@@ -327,8 +326,9 @@ default so `release.prereleased` workflows keep firing. On an immutable-release
 repository, use `draft: true` for prereleases that upload assets, then publish that
 draft later and subscribe downstream workflows to `release.published`.
 
-💡 `files` is glob-based, so literal filenames that contain glob metacharacters such as
-`[` or `]` must be escaped in the pattern.
+💡 `files` is glob-based. To match a filename that contains `[`, `*` or `?`, put that
+character in brackets: `[[]1].zip` matches `[1].zip`. A backslash also escapes on Linux
+and macOS, but on Windows it is a path separator.
 
 💡 GitHub may normalize or rewrite uploaded asset filenames that contain special or
 non-ASCII characters. This action uploads the requested file, but it cannot force the
@@ -383,12 +383,13 @@ For large releases, pass just `id` and fetch the body directly into a file.
 
 #### environment variables
 
-The following `step.env` keys are allowed as a fallback but deprecated in favor of using inputs.
+Use inputs instead of environment variables. A PAT in `env: GITHUB_TOKEN` has had no
+effect since v2.5.3, because `token` defaults to `github.token`.
 
 | Name                | Description                                                                                |
 | ------------------- | ------------------------------------------------------------------------------------------ |
-| `GITHUB_TOKEN`      | GITHUB_TOKEN as provided by `secrets`                                                      |
-| `GITHUB_REPOSITORY` | Name of a target repository in `<owner>/<repo>` format. defaults to the current repository |
+| `GITHUB_TOKEN`      | Used only when the `token` input is an empty string                                         |
+| `GITHUB_REPOSITORY` | Set by the runner to the current repository. Use the `repository` input for another one      |
 
 > **⚠️ Note:** This action was previously implemented as a Docker container, limiting its use to GitHub Actions Linux virtual environments only. With recent releases, we now support cross platform usage. You'll need to remove the `docker://` prefix in these versions
 
