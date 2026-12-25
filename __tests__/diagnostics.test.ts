@@ -266,4 +266,21 @@ describe('diagnostics through run()', () => {
       },
     );
   });
+
+  describe('a missing tag', () => {
+    it('names tag_name and the ref that triggered the run', async () => {
+      const { errors } = await act({ GITHUB_REF: 'refs/heads/main' });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain('GitHub Releases requires a tag');
+      expect(errors[0]).toContain('refs/heads/main');
+      expect(errors[0]).toContain('Set tag_name');
+      expect(trace).toEqual([]);
+    });
+
+    it('is not reported when tag_name is set', async () => {
+      const { errors } = await act({ GITHUB_REF: 'refs/heads/main', INPUT_TAG_NAME: 'v1' });
+      expect(errors).toEqual([]);
+      expect(releases).toMatchObject([{ tag_name: 'v1', draft: false }]);
+    });
+  });
 });

@@ -21,7 +21,10 @@ export async function run(): Promise<void> {
   try {
     const config = parseConfig(env);
     if (!config.input_tag_name && !isTag(config.github_ref) && !config.input_draft) {
-      throw new Error(`⚠️ GitHub Releases requires a tag`);
+      const trigger = config.github_ref ? `${config.github_ref} is not a tag` : 'there is no ref';
+      throw new Error(
+        `⚠️ GitHub Releases requires a tag. tag_name is empty and the ref that triggered this workflow does not supply one: ${trigger}. Set tag_name, or run this step only for tags with "if: github.ref_type == 'tag'". A draft (draft: true) does not need a tag.`,
+      );
     }
     // The runner passes the same empty value for an omitted input and an empty expression.
     if (config.input_fail_on_unmatched_files && !config.input_files?.length) {
