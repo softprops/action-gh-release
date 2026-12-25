@@ -95,7 +95,7 @@ type ReleaseMutationParams = {
   repo: string;
   tag_name: string;
   body: string | undefined;
-  draft: boolean | undefined;
+  draft?: boolean;
   prerelease: boolean | undefined;
   target_commitish: string | undefined;
   discussion_category_name: string | undefined;
@@ -121,7 +121,12 @@ class ReleaseNotesError extends Error {
 }
 
 type CreateReleaseParams = ReleaseMutationParams & { name: string };
-type UpdateReleaseParams = ReleaseMutationParams & { release_id: number; name?: string };
+// An update never sends draft, so it cannot revert a publication.
+type UpdateReleaseParams = ReleaseMutationParams & {
+  release_id: number;
+  name?: string;
+  draft?: never;
+};
 class ReleaseWriteError extends Error {
   constructor(
     readonly status: number,
@@ -976,8 +981,13 @@ export async function findTagFromReleases(
 
   const attempts = Math.max(1, listingAttempts);
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const recentReleases = await recentReleasesByTag(releaser, owner, repo, tag, name);
-    if (!tag && recentReleases.length > 1) throw ambiguousDrafts(recentReleases);
+    let recentReleases = await recentReleasesByTag(releaser, owner, repo, tag, name);
+    if (!tag && recentReleases.length > 1) {
+      // Overlapping runs remove their duplicate drafts within a few requests.
+      await sleep(CREATED_RELEASE_DISCOVERY_RETRY_DELAY_MS);
+      recentReleases = await recentReleasesByTag(releaser, owner, repo, tag, name);
+      if (recentReleases.length > 1) throw ambiguousDrafts(recentReleases);
+    }
     const canonicalRelease = pickCanonicalRelease(recentReleases, undefined);
     if (canonicalRelease) {
       return canonicalRelease;
@@ -1272,7 +1282,7 @@ async function createRelease(
     };
   } catch (error) {
     console.log(
-      `⚠️ Release ${canonical.id} for tag ${tag} was found after creating a duplicate, but not updated. Rerun this step to apply the requested values.`,
+      `⚠️ Release ${canonical.id} for tag ${tag} was found after creating a duplicate, and updating it did not finish. Inspect it before rerunning this step.`,
     );
     throw error;
   }

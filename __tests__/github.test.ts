@@ -885,7 +885,6 @@ describe('github', () => {
             target_commitish: target,
             name: 'New title',
             body: undefined,
-            draft: true,
             prerelease: false,
             generate_release_notes: true,
             discussion_category_name: undefined,
@@ -2123,7 +2122,6 @@ describe('github', () => {
           release_id: existingRelease.id,
           tag_name: existingRelease.tag_name,
           target_commitish: 'new-commit',
-          draft: false,
           prerelease: true,
         }),
         existingRelease.target_commitish,
@@ -2318,7 +2316,6 @@ describe('github', () => {
       expect(updateRelease).toHaveBeenCalledWith(
         expect.objectContaining({
           release_id: existingDraft.id,
-          draft: true,
           prerelease: true,
         }),
         existingDraft.target_commitish,

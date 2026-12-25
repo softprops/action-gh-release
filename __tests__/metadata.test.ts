@@ -14,7 +14,6 @@ const existing = {
   body: 'old',
   target_commitish: 'historic',
   prerelease: true,
-  draft: true,
 };
 
 it('applies title and draft defaults only on creation', () => {
@@ -25,10 +24,12 @@ it('applies title and draft defaults only on creation', () => {
     planUpdate({ ...config, input_prerelease: false }, 'v1', undefined, existing),
   ).toMatchObject({
     name: undefined,
-    draft: true,
     prerelease: false,
     target_commitish: 'historic',
   });
+  expect(
+    planUpdate({ ...config, input_draft: true, input_name: 'new' }, 'v1', undefined, existing),
+  ).not.toHaveProperty('draft');
 });
 
 it.each([
