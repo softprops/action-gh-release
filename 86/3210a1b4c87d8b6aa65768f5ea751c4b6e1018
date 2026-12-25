@@ -1,0 +1,20 @@
+__tests__/run.test.ts
+  h_9df9c32c3f321d 102,143-146,150-155,157,163,166-167,174,214
+__tests__/util.test.ts
+  h_9df9c32c3f321d 472-479,481-482,486-499
+src/run.ts
+  h_9df9c32c3f321d 12,24-35
+src/util.ts
+  h_9df9c32c3f321d 236-242,245-250
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "863210a1b4c87d8b6aa65768f5ea751c4b6e1018",
+  "prompts": {},
+  "humans": {
+    "h_9df9c32c3f321d": {
+      "author": "Rui Chen <rui@chenrui.dev>"
+    }
+  }
+}
