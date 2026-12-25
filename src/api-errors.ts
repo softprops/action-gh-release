@@ -23,6 +23,19 @@ export const getErrorMessage = (error: unknown): string | undefined => {
   return typeof message === 'string' ? message : undefined;
 };
 
+// GitHub also answers 403 when a rate limit is exceeded, sometimes without the headers.
+export const isRateLimited = (error: unknown): boolean => {
+  const status = getErrorStatus(error);
+  if (status === 429) return true;
+  if (status !== 403) return false;
+  const headers = asRecord(asRecord(asRecord(error)?.response)?.headers);
+  return (
+    headers?.['retry-after'] !== undefined ||
+    headers?.['x-ratelimit-remaining'] === '0' ||
+    /rate limit/i.test(getErrorMessage(error) ?? '')
+  );
+};
+
 export const getValidationErrors = (error: unknown): unknown[] => {
   const errors = getResponseData(error)?.errors;
   return Array.isArray(errors) ? errors : [];

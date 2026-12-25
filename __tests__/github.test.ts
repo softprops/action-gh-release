@@ -1446,7 +1446,7 @@ describe('github', () => {
       ).catch((error) => error);
 
       expect(thrown).toMatchObject({
-        name: 'ReleaseCreationError',
+        name: 'ReleaseWriteError',
         status: 404,
         cause: releaseError,
       });
@@ -1568,7 +1568,10 @@ describe('github', () => {
         },
       });
 
-      await expect(release(config, releaser, 1)).rejects.toBe(releaseError);
+      await expect(release(config, releaser, 1)).rejects.toMatchObject({
+        status: 403,
+        cause: releaseError,
+      });
       expect(log).toHaveBeenCalledWith('⚠️ GitHub release failed with status: 403');
       expect(log).toHaveBeenCalledWith('Resource not accessible by integration');
       expect(log).not.toHaveBeenCalledWith('undefined');
@@ -1599,7 +1602,9 @@ describe('github', () => {
         },
       });
 
-      await expect(release(config, releaser, 1)).rejects.toBe(testCase.releaseError);
+      const thrown = await release(config, releaser, 1).catch((error) => error);
+      // Only a denied write gets guidance; its original error stays the cause.
+      expect(testCase.name.includes('403') ? thrown.cause : thrown).toBe(testCase.releaseError);
       expect(createRelease).toHaveBeenCalledOnce();
     });
 
@@ -1620,7 +1625,7 @@ describe('github', () => {
       const thrown = await release(config, releaser, 1).catch((error) => error);
 
       expect(thrown).toMatchObject({
-        name: 'ReleaseCreationError',
+        name: 'ReleaseWriteError',
         status: 404,
         cause: releaseError,
       });
@@ -1918,7 +1923,10 @@ describe('github', () => {
         getReleaseByTag: vi.fn().mockResolvedValue({ data: floatingRelease }),
         updateRelease: vi.fn().mockRejectedValue(forbidden),
       });
-      await expect(release({ ...floatingConfig, ...inputs }, releaser)).rejects.toBe(forbidden);
+      await expect(release({ ...floatingConfig, ...inputs }, releaser)).rejects.toMatchObject({
+        status: 403,
+        cause: forbidden,
+      });
       expect(releaser.updateRelease).toHaveBeenCalledOnce();
       expect(releaser.createRelease).not.toHaveBeenCalled();
     });
@@ -2115,9 +2123,11 @@ describe('github', () => {
           },
         });
 
-        await expect(release({ ...config, input_name: 'new' }, releaser, 1)).rejects.toBe(
-          state === 'denied' || state === 'listing failure' ? accessError : updateError,
+        const thrown = await release({ ...config, input_name: 'new' }, releaser, 1).catch(
+          (error) => error,
         );
+        if (state === 'denied' || state === 'listing failure') expect(thrown).toBe(accessError);
+        else expect(thrown).toMatchObject({ status: 404, cause: updateError });
         expect(getRelease).toHaveBeenCalledWith({ owner: 'owner', repo: 'repo', release_id: 41 });
         expect(createRelease).not.toHaveBeenCalled();
       },
@@ -2212,9 +2222,10 @@ describe('github', () => {
           createRelease,
         });
 
-        await expect(release({ ...config, input_name: 'v1.0.0' }, releaser, 1)).rejects.toBe(
-          updateError,
+        const thrown = await release({ ...config, input_name: 'v1.0.0' }, releaser, 1).catch(
+          (error) => error,
         );
+        expect(updateError.response.status === 403 ? thrown.cause : thrown).toBe(updateError);
         expect(updateRelease).toHaveBeenCalledOnce();
         expect(createRelease).not.toHaveBeenCalled();
       },

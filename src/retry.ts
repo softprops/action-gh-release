@@ -1,12 +1,12 @@
 import { inspect } from 'node:util';
-import { asRecord, getErrorStatus } from './api-errors';
+import { asRecord, getErrorStatus, isRateLimited } from './api-errors';
 // Retry only explicitly selected reads. Never replay a stream or mutation through a client hook.
 function readDelay(error: unknown, attempt: number): number | undefined {
   const status = getErrorStatus(error);
   const headers = asRecord(asRecord(asRecord(error)?.response)?.headers);
   const after = headers?.['retry-after'];
   const exhausted = headers?.['x-ratelimit-remaining'] === '0';
-  const limited = status === 429 || (status === 403 && (exhausted || after !== undefined));
+  const limited = isRateLimited(error);
   if (!limited && ![500, 502, 503, 504].includes(status ?? 0)) return;
   const backoff = 250 * 2 ** (attempt - 1);
   if (typeof after === 'string') {

@@ -1,4 +1,5 @@
 import { GitHub } from '@actions/github/lib/utils';
+import { env } from 'node:process';
 import type { UploadBody } from './upload-transport';
 import { readWithBackoff, sleep, RetryExhaustedError, RetryFailure, withRetries } from './retry';
 import {
@@ -6,6 +7,7 @@ import {
   getErrorStatus,
   getValidationErrors,
   hasValidationErrorCode,
+  isRateLimited,
 } from './api-errors';
 import { planAdoption, planCreation, planUpdate } from './metadata';
 import { planReleaseAssets, validateAssetPaths } from './assets';
@@ -105,8 +107,14 @@ type ReleaseMutationParams = {
 class ReleaseNotesError extends Error {
   readonly status: number | undefined;
 
-  constructor(tag: string, cause: unknown) {
-    super(`Failed to generate release notes for ${tag}: ${errorMessage(cause)}`, { cause });
+  constructor({ owner, repo, tag_name }: ReleaseNotesParams, cause: unknown) {
+    const guidance =
+      getErrorStatus(cause) === 403 && isPermissionError(cause)
+        ? `. ${writeAccessGuidance(owner, repo)}`
+        : '';
+    super(`Failed to generate release notes for ${tag_name}: ${errorMessage(cause)}${guidance}`, {
+      cause,
+    });
     this.name = 'ReleaseNotesError';
     this.status = getErrorStatus(cause);
   }
@@ -114,12 +122,14 @@ class ReleaseNotesError extends Error {
 
 type CreateReleaseParams = ReleaseMutationParams & { name: string };
 type UpdateReleaseParams = ReleaseMutationParams & { release_id: number; name?: string };
-class ReleaseCreationError extends Error {
-  readonly status = 404;
-
-  constructor(message: string, cause: unknown) {
+class ReleaseWriteError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    cause: unknown,
+  ) {
     super(message, { cause });
-    this.name = 'ReleaseCreationError';
+    this.name = 'ReleaseWriteError';
   }
 }
 
@@ -133,20 +143,49 @@ class ReleaseAccessError extends Error {
 }
 
 const repositoryAccessGuidance = (owner: string, repo: string): string =>
-  `Verify that ${owner}/${repo} exists under the expected owner, the token can access it, the repository is selected when using a fine-grained PAT, and the token has Contents: write permission.`;
+  `Verify that ${owner}/${repo} exists under the expected owner, the token can access it, the repository is selected when using a fine-grained PAT, and the token has Contents: write permission. ${writeAccessGuidance(owner, repo)}`;
 
-const releaseCreation404Message = (
+// The workflow's own token is limited to its repository, so the remedy differs for another one.
+function writeAccessGuidance(owner: string, repo: string): string {
+  const target = `${owner}/${repo}`;
+  const source = env.GITHUB_REPOSITORY;
+  return source && source.toLowerCase() !== target.toLowerCase()
+    ? `The github.token of ${source} cannot write to ${target}. Pass a PAT with Contents write access to ${target} through the token input.`
+    : 'If you use github.token, set "permissions: contents: write" on the job.';
+}
+
+const workflowFilesGuidance =
+  'If the tagged commit changes files in .github/workflows, GitHub also requires the workflows permission, which github.token cannot have. Pass a PAT with Contents and Workflows write access through the token input.';
+
+// Exclude refusals that a different token would not solve.
+function isPermissionError(error: unknown): boolean {
+  const status = getErrorStatus(error);
+  if (status === 404) return true;
+  return status === 403 && !isRateLimited(error) && !/archived/i.test(errorMessage(error));
+}
+
+// Adds the likely cause to a denied write. Any other error is returned unchanged.
+function writeError(
+  action: 'creating' | 'updating',
   owner: string,
   repo: string,
   discussionCategory: string | undefined,
   error: unknown,
-): string => {
+): unknown {
+  const status = getErrorStatus(error);
+  if (status === undefined || !isPermissionError(error)) return error;
+  const access =
+    status === 404 ? repositoryAccessGuidance(owner, repo) : writeAccessGuidance(owner, repo);
   const discussionGuidance = discussionCategory
     ? ` Also verify that Discussions and the requested category "${discussionCategory}" are enabled.`
     : '';
 
-  return `GitHub returned 404 while creating the release. ${repositoryAccessGuidance(owner, repo)}${discussionGuidance} GitHub response: ${errorMessage(error)}`;
-};
+  return new ReleaseWriteError(
+    status,
+    `GitHub returned ${status} while ${action} the release. ${access}${discussionGuidance} ${workflowFilesGuidance} GitHub response: ${errorMessage(error)}`,
+    error,
+  );
+}
 
 export type AssetMatcher = (asset: RemoteAsset) => boolean;
 
@@ -283,7 +322,7 @@ export class GitHubReleaser implements Releaser {
       // This POST only returns text; GitHub does not save the generated notes.
       return await readWithBackoff(() => this.github.rest.repos.generateReleaseNotes(params));
     } catch (error) {
-      throw new ReleaseNotesError(params.tag_name, error);
+      throw new ReleaseNotesError(params, error);
     }
   }
 
@@ -683,10 +722,16 @@ async function updateExisting(
       `Updating commit from "${existingRelease.target_commitish}" to "${update.target_commitish}"`,
     );
   }
-  const release = await releaser.updateRelease(
-    { owner, repo, release_id: existingRelease.id, ...update },
-    existingRelease.target_commitish,
-  );
+  let release: { data: Release };
+  try {
+    release = await releaser.updateRelease(
+      { owner, repo, release_id: existingRelease.id, ...update },
+      existingRelease.target_commitish,
+    );
+  } catch (error) {
+    if (error instanceof ReleaseNotesError) throw error;
+    throw writeError('updating', owner, repo, update.discussion_category_name, error);
+  }
   if (planned) {
     if (release.data.id !== existingRelease.id)
       throw new Error('Release ID changed during metadata update');
@@ -740,7 +785,7 @@ export const finalizeRelease = async (
     if (isTagCreationBlockedError(error) && releaseWasCreated) {
       return rejectBlockedTag(releaser, owner, repo, release);
     }
-    if (!isAmbiguousWrite(error)) throw publicationRejected(release, error);
+    if (!isAmbiguousWrite(error)) throw publicationRejected(owner, repo, release, error);
     console.warn(
       `⚠️ No confirmation that release ${release.id} was published (${writeOutcome(error)}). Checking its state...`,
     );
@@ -758,7 +803,7 @@ export const finalizeRelease = async (
     // The first request may have been applied late, even if this one was rejected.
     current = await observePublication(config, releaser, params, release);
     if (!current.draft) return current;
-    if (!isAmbiguousWrite(error)) throw publicationRejected(release, error);
+    if (!isAmbiguousWrite(error)) throw publicationRejected(owner, repo, release, error);
     throw new Error(
       `Could not publish release ${release.id} for tag ${release.tag_name}; it is still a draft with its assets uploaded. Rerun this step or publish it from the releases page. Last response: ${writeOutcome(error)}.`,
       { cause: error },
@@ -779,10 +824,13 @@ function writeOutcome(error: unknown): string {
 }
 
 // A client error is definitive, so GitHub's validation message is the useful part.
-function publicationRejected(release: Release, error: unknown): Error {
+function publicationRejected(owner: string, repo: string, release: Release, error: unknown): Error {
+  const guidance = isPermissionError(error)
+    ? ` ${writeAccessGuidance(owner, repo)} ${workflowFilesGuidance}`
+    : '';
   const reason = errorMessage(error).replace(/\s+/g, ' ').slice(0, 1000);
   return new Error(
-    `Could not publish release ${release.id} for tag ${release.tag_name} (HTTP ${getErrorStatus(error)}). GitHub response: ${reason}`,
+    `Could not publish release ${release.id} for tag ${release.tag_name} (HTTP ${getErrorStatus(error)}).${guidance} GitHub response: ${reason}`,
     { cause: error },
   );
 }
@@ -1153,20 +1201,18 @@ async function createRelease(
     console.log(errorMessage(error));
     switch (errorStatus) {
       case 403:
-        console.log(
-          'Skip retry — your GitHub token/PAT does not have the required permission to create a release',
-        );
-        throw error;
+        console.log('Skip retry — GitHub refused to create the release');
+        break;
 
       case 404:
-        const diagnostic = releaseCreation404Message(owner, repo, discussion_category_name, error);
-        console.log(`Skip retry — ${diagnostic}`);
-        throw new ReleaseCreationError(diagnostic, error);
+        console.log('Skip retry — GitHub could not find the repository or refused the token');
+        break;
 
       case 422:
         console.log('Skip retry - validation failed');
-        throw error;
+        break;
     }
+    throw writeError('creating', owner, repo, discussion_category_name, error);
   }
 
   // The duplicate cleanup below deletes by ID, so it needs the current name.

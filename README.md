@@ -480,6 +480,14 @@ permissions:
   contents: write
 ```
 
+`github.token` can write only to the repository that runs the workflow. To release in
+another `repository`, pass a PAT with Contents write access through `token`.
+
+If the tagged commit adds or changes files in `.github/workflows` relative to the default
+branch, GitHub also requires permission to modify workflows, which `github.token` cannot
+have. Without it, GitHub answers 403 or 404. Pass a PAT with Contents and Workflows write
+access, or a classic PAT with the `repo` and `workflow` scopes.
+
 When used with `discussion_category_name`, additional permission is needed:
 
 ```yaml

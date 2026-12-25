@@ -284,6 +284,97 @@ describe('diagnostics through run()', () => {
     });
   });
 
+  describe('a denied write', () => {
+    const lookup = [
+      'GET /repos/owner/new/releases/tags/v1',
+      'POST /graphql',
+      'GET /repos/owner/new/releases/tags/v1',
+    ];
+    const denied = 'Resource not accessible by integration';
+    const deny = (method: string, status: number, message = denied, headers = {}) => {
+      respond = (request) =>
+        request.startsWith(`${method} /repos/`) ? [status, { message }, headers] : undefined;
+    };
+    const writes = () => trace.filter((line) => !line.startsWith('GET') && !/graphql/.test(line));
+
+    it.each([
+      ['creating', 403, 'POST', {}],
+      ['creating', 404, 'POST', {}],
+      ['updating', 403, 'PATCH', { INPUT_NAME: 'New' }],
+      ['updating', 404, 'PATCH', { INPUT_NAME: 'New' }],
+    ])('explains permissions when %s returns %i', async (action, status, method, inputs) => {
+      if (method === 'PATCH') releases = [existing()];
+      deny(method, status);
+      const { errors } = await act(inputs);
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain(`GitHub returned ${status} while ${action} the release`);
+      expect(errors[0]).toContain('permissions: contents: write');
+      expect(errors[0]).toMatch(/\.github\/workflows.*github\.token cannot have/);
+      expect(errors[0]).toContain(`GitHub response: ${denied}`);
+      expect(writes()).toHaveLength(1);
+    });
+
+    it.each([403, 404])('explains permissions when publishing returns %i', async (status) => {
+      deny('PATCH', status);
+      const { errors } = await act();
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain(`Could not publish release 50 for tag v1 (HTTP ${status})`);
+      expect(errors[0]).toContain('permissions: contents: write');
+      expect(errors[0]).toMatch(/\.github\/workflows.*github\.token cannot have/);
+      expect(errors[0]).toContain(`GitHub response: ${denied}`);
+      expect(writes()).toHaveLength(2);
+    });
+
+    it('explains permissions when generating notes returns 403', async () => {
+      deny('POST', 403);
+      const { errors } = await act({ INPUT_GENERATE_RELEASE_NOTES: 'true' });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain(`Failed to generate release notes for v1: ${denied}`);
+      expect(errors[0]).toContain('permissions: contents: write');
+      expect(writes()).toEqual(['POST /repos/owner/new/releases/generate-notes']);
+    });
+
+    it.each([
+      ['creating', 'POST', {}],
+      ['updating', 'PATCH', { INPUT_NAME: 'New' }],
+    ])('asks for a PAT when %s a release in another repository', async (_, method, inputs) => {
+      if (method === 'PATCH') releases = [existing()];
+      deny(method, 403);
+      const { errors } = await act({
+        ...inputs,
+        GITHUB_REPOSITORY: 'owner/source',
+        INPUT_REPOSITORY: 'owner/new',
+      });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toMatch(/github\.token of owner\/source cannot write to owner\/new/);
+      expect(errors[0]).toMatch(/PAT with Contents write access.*token input/);
+      expect(errors[0]).not.toContain('permissions: contents: write');
+    });
+
+    it.each<[string, string, Record<string, string>]>([
+      ['a primary rate limit', 'API rate limit exceeded', { 'x-ratelimit-remaining': '0' }],
+      ['a secondary rate limit', 'You have exceeded a secondary rate limit', {}],
+      ['an archived repository', 'Repository was archived so is read-only.', {}],
+    ])('does not blame permissions for %s', async (_name, message, headers) => {
+      deny('POST', 403, message, headers);
+      const { errors } = await act();
+      expect(errors).toEqual([expect.stringContaining(message)]);
+      expect(errors[0]).not.toContain('contents: write');
+    });
+
+    it('leaves other failures and an allowed release alone', async () => {
+      deny('POST', 422, 'Validation Failed');
+      expect((await act()).errors).toEqual([expect.stringMatching(/^::error::Validation Failed/)]);
+      respond = () => undefined;
+      expect((await act()).errors).toEqual([]);
+      expect(trace.slice(0, 2)).toEqual(lookup.slice(0, 2));
+      expect(writes()).toEqual([
+        'POST /repos/owner/new/releases',
+        'PATCH /repos/owner/new/releases/50',
+      ]);
+    });
+  });
+
   describe('a pattern that matches only directories', () => {
     beforeEach(() => {
       mkdirSync(join(dir, 'dist/sub/empty'), { recursive: true });
